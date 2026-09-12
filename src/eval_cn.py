@@ -2,8 +2,8 @@
 """整库中文文献识别覆盖率评估（ScienceMetaBench 式闭环）。
 
 用法:
-    python tools/eval_cn.py "E:\\...\\文献集"
-    python tools/eval_cn.py "E:\\...\\文献集" --json out.json
+    python src/eval_cn.py "E:\\...\\文献集"
+    python src/eval_cn.py "E:\\...\\文献集" --json out.json
 
 对目录下每个 PDF 跑 extract_cn_metadata，输出逐篇覆盖表 + 汇总（标题/作者/年份/
 卷期/单位/期刊/文章编号 的覆盖率），并用文本层是否为空的判定标记扫描件。

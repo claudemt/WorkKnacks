@@ -25,6 +25,10 @@ WorkKnacks 集成了**Claude Code CLI**，可以使用本机的**Claude agent**�
 
 WorkKnacks 更是模拟真实的 ai 对话环境，让你在 python 的 gui 中，也可以继续追问、比较文献、改笔记。解析润色、译后润色、总结、元数据复核等后台 AI 操作都进入可追溯的历史。
 
+**4. Markdown 笔记**
+
+项目内的 Markdown 查看、编辑和新建笔记统一使用内置网页排版引擎：左侧源码着色、右侧实时预览，支持公式、代码高亮、本地图片与链接、同步滚动和 A4 PDF 导出。编辑器只在本机 `127.0.0.1` 上运行，保存和导出操作使用随机令牌保护；公式与高亮资源会在首次运行时下载到本地缓存，之后直接复用。
+
 ## 安装
 
 ```bash
@@ -32,7 +36,9 @@ pip install -r requirements.txt
 python main.py
 ```
 
-想要实现后两个功能，需要外部依赖：**MinerU api**、**Claude Code CLI**、**LaTeX/latexmk**。
+如果觉得网页编辑器手感不错，也可以双击 [`src/register.markdown.cmd`](src/register.markdown.cmd)，把它注册成全局 Markdown 打开方式。
+
+想要实现解析、翻译与 AI 功能，需要外部依赖：**MinerU api**、**Claude Code CLI**、**LaTeX/latexmk**。Markdown 导出 PDF 需要本机安装 Chrome 或 Edge。
 
 ## 🤝 贡献
 
