@@ -3,15 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from src.library.md_server import MarkdownServer
-from src.library.mdview_engine import assets_dir
+from src.library.md import MDViewServer, assets_dir
 
 
 def test_workknacks_server_uses_full_editor(tmp_path: Path):
     note = tmp_path / 'notes' / 'note01.md'
     note.parent.mkdir()
     note.write_text('# 笔记\n\n$E=mc^2$\n', encoding='utf-8')
-    server = MarkdownServer(tmp_path)
+    server = MDViewServer(tmp_path)
     try:
         edit = urlparse(server.edit_url(note))
         view = urlparse(server.view_url(note))

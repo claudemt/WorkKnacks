@@ -226,7 +226,7 @@ class ProjectAgent:
 
     def recompile_changed_latex(self, changes: Iterable[PendingChange]) -> list[str]:
 
-        from src.providers.parse.mineru import compile_latex
+        from src.providers.mineru import compile_latex
 
         compiled: list[str] = []
         seen: set[str] = set()

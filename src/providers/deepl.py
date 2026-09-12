@@ -1,5 +1,5 @@
 import uuid, time
-from ..base import TranslationProvider, ProviderMeta, ProviderRegistry
+from .base import TranslationProvider, ProviderMeta, ProviderRegistry
 
 class DeepLTranslateProvider(TranslationProvider):
     meta = ProviderMeta(

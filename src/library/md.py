@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 __version__ = "1.0.0"
-__all__ = ["main", "MDViewServer", "markdown_to_fragment", "export_pdf", "prepare_assets", "__version__"]
+__all__ = ["main", "MDViewServer", "markdown_to_fragment", "export_pdf", "md_to_pdf", "prepare_assets", "__version__"]
 
 
 BASE_CSS = r"""
@@ -1789,6 +1789,22 @@ def main(argv: list[str] | None = None) -> int:
             _idle_watchdog(server, a.idle)
     server.stop()
     return 0
+
+
+def md_to_pdf(md_path: str | Path, output_path: str | Path | None = None) -> Path:
+    source = Path(md_path).expanduser().resolve()
+    if not source.exists():
+        raise FileNotFoundError(str(source))
+    target = Path(output_path).expanduser().resolve() if output_path else source.with_suffix('.pdf')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    server = MDViewServer(source.parent).start()
+    try:
+        generated = source.parent / export_pdf(server, source)
+    finally:
+        server.stop()
+    if generated != target:
+        generated.replace(target)
+    return target
 
 
 if __name__ == "__main__":

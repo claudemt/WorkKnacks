@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 def main() -> int | None:
     if len(sys.argv) > 1 and sys.argv[1] == '--prepare-markdown-assets':
-        from src.library.mdview_engine import prepare_assets
+        from src.library.md import prepare_assets
         state = prepare_assets()
         missing = [name for name, ready in state.items() if not ready]
         if missing:
@@ -27,10 +27,10 @@ def main() -> int | None:
         return 0
 
     if len(sys.argv) > 1 and sys.argv[1] == '--markdown':
-        from src.library.mdview_engine import main as markdown_main
+        from src.library.md import main as markdown_main
         return markdown_main(sys.argv[2:])
 
-    from src.library.mdview_engine import prepare_assets
+    from src.library.md import prepare_assets
     threading.Thread(
         target=prepare_assets,
         daemon=True,

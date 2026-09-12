@@ -1,2 +1,0 @@
-from .mineru import MinerUParseProvider
-

@@ -17,8 +17,7 @@ from src.library.archive import archive_part_merge, archive_pdf, archive_supplem
 from src.library.entry import LibraryEntry, normalize_doi
 from src.library.fetch import MetadataFetcher
 from src.library.index import LibraryIndex
-from src.library.md_export import md_to_pdf
-from src.library.md_server import MarkdownServer
+from src.library.md import MDViewServer, md_to_pdf
 from src.library.recovery import MetadataRecoveryService
 from src.library.biblio import write_citation_bundle
 from src.library.history import HistoryStore
@@ -53,7 +52,7 @@ class MainWindow(tk.Tk):
         self.library_index: LibraryIndex | None = None
         self.history: HistoryStore | None = None
         self.current_rel = ''
-        self.md_server: MarkdownServer | None = None
+        self.md_server: MDViewServer | None = None
         self._queue: queue.Queue = queue.Queue()
         self._info_review_reports: dict[str, object] = {}
         self._info_fetch_results: dict[str, object] = {}
@@ -378,11 +377,11 @@ class MainWindow(tk.Tk):
             write_citation_bundle(self.library_index.root / entry.folder, entry)
         self._refresh_workspace()
 
-    def _markdown_server(self) -> MarkdownServer:
+    def _markdown_server(self) -> MDViewServer:
         if not self.workspace:
             raise RuntimeError('未打开项目')
         if not self.md_server:
-            self.md_server = MarkdownServer(self.workspace.root).start()
+            self.md_server = MDViewServer(self.workspace.root).start()
         return self.md_server
 
     def _open_info(self, path: Path, *, auto_on_open: bool | None = None):

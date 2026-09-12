@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from ..base import ParseProvider, ProviderMeta, ProviderRegistry
+from .base import ParseProvider, ProviderMeta, ProviderRegistry
 
 
 FLASH_MAX_BYTES = 10 * 1024 * 1024

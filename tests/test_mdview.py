@@ -26,7 +26,7 @@ import urllib.request
 
 import pytest
 
-from src.library import mdview_engine as mdview
+from src.library import md as mdview
 
 
 # ---------------------------------------------------------------------------

@@ -1,7 +1,6 @@
 from .base import ProviderRegistry, BaseProvider, TranslationProvider, ParseProvider, ProviderMeta
 
-from . import translate
-from . import parse
+from . import mineru, deepl
 
 registry = ProviderRegistry
 

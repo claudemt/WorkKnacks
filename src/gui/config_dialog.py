@@ -238,7 +238,7 @@ class ConfigDialog(tk.Toplevel):
                 results.append(f'{PROVIDER_ID_TO_NAME.get(provider_id, provider_id)}: 检测失败 · {exc}')
 
             try:
-                from src.providers.parse.mineru import _which_tex
+                from src.providers.mineru import _which_tex
                 exe = _which_tex('xelatex') or _which_tex('latexmk') or _which_tex('pdflatex')
                 results.append(f'LaTeX: {"可用" if exe else "未找到"} · {exe or "请安装或指定 TEX_BIN_DIR"}')
             except Exception as exc:

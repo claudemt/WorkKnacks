@@ -5,7 +5,7 @@ from pathlib import Path
 
 from src.core.pipeline import translate_file
 from src.providers import registry
-from src.providers.parse.mineru import compile_latex
+from src.providers.mineru import compile_latex
 from src.policies import load_policy
 
 from .artifacts import ArtifactLayout
@@ -223,7 +223,7 @@ def _polish_translation(root: Path, original: Path, translated: Path) -> str:
 
 
         try:
-            from src.providers.parse.mineru import compile_latex
+            from src.providers.mineru import compile_latex
             compile_latex(translated)
         except Exception:
             pass
