@@ -16,7 +16,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 def main() -> int | None:
-    if len(sys.argv) > 1 and sys.argv[1] == '--prepare-markdown-assets':
+    args = sys.argv[1:]
+
+    project_dir: str | None = None
+    if len(args) >= 2 and args[0] == '--project':
+        project_dir = args[1]
+        args = args[2:]
+
+    if args and args[0] == '--prepare-markdown-assets':
         from src.library.md import prepare_assets
         state = prepare_assets()
         missing = [name for name, ready in state.items() if not ready]
@@ -26,9 +33,9 @@ def main() -> int | None:
         print('Markdown 资源已缓存。')
         return 0
 
-    if len(sys.argv) > 1 and sys.argv[1] == '--markdown':
+    if args and args[0] == '--markdown':
         from src.library.md import main as markdown_main
-        return markdown_main(sys.argv[2:])
+        return markdown_main(args[1:])
 
     from src.library.md import prepare_assets
     threading.Thread(
@@ -37,7 +44,7 @@ def main() -> int | None:
         name='workknacks-markdown-prefetch',
     ).start()
     from src.gui.app import main as gui_main
-    return gui_main()
+    return gui_main(start_dir=project_dir)
 
 
 if __name__ == '__main__':

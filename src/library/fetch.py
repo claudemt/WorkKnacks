@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import html as _html
 import os
 import re
 import time
@@ -237,7 +238,78 @@ class MetadataFetcher:
 
     def arxiv_by_id(self, arxiv_id: str) -> LibraryEntry | None:
         url = 'https://export.arxiv.org/api/query?' + urllib.parse.urlencode({'id_list': arxiv_id})
-        return _adapt_arxiv(self._request_text(url))
+        try:
+            entry = _adapt_arxiv(self._request_text(url))
+            if entry and entry.title:
+                return entry
+        except Exception:
+            pass
+        # export API 不可达（406/超时等）时依次回退：abs 页面 meta 标签 → Semantic Scholar。
+        entry = self._arxiv_from_abs_page(arxiv_id)
+        if entry:
+            return entry
+        return self._arxiv_from_semantic_scholar(arxiv_id)
+
+    def _arxiv_from_abs_page(self, arxiv_id: str) -> LibraryEntry | None:
+        """从 arxiv.org/abs/<id> 页面的 citation meta 标签提取元数据（export API 被拒时可用）。"""
+        url = f'https://arxiv.org/abs/{urllib.parse.quote(arxiv_id)}'
+        try:
+            html = self._request_text(url)
+        except Exception:
+            return None
+        title = _meta_content(html, 'citation_title')
+        if not title:
+            return None
+        creators = [Creator.from_any(name) for name in _meta_all(html, 'citation_author')]
+        date = _meta_content(html, 'citation_date')
+        year = None
+        if date and date[:4].isdigit():
+            year = int(date[:4])
+        doi = normalize_doi(_meta_content(html, 'citation_doi'))
+        abstract = _meta_content(html, 'citation_abstract')
+        return LibraryEntry(
+            item_type='preprint',
+            title=' '.join(title.split()),
+            creators=[c for c in creators if c.family or c.given],
+            year=year,
+            date=date,
+            doi=doi,
+            arxiv_id=arxiv_id,
+            abstract=abstract,
+            language='en',
+            url=url,
+        )
+
+    def _arxiv_from_semantic_scholar(self, arxiv_id: str) -> LibraryEntry | None:
+        """Semantic Scholar arXiv 端点（export API 与 abs 页均失败时的最后后备）。"""
+        url = ('https://api.semanticscholar.org/graph/v1/paper/arXiv:'
+               + urllib.parse.quote(arxiv_id)
+               + '?fields=title,authors,year,externalIds,venue,abstract,publicationDate')
+        try:
+            payload = json.loads(self._request_text(url))
+        except Exception:
+            return None
+        if not isinstance(payload, dict) or not payload.get('title'):
+            return None
+        title = ' '.join(str(payload['title']).split())
+        creators = [Creator.from_any((a or {}).get('name') or '') for a in payload.get('authors') or []]
+        year = payload.get('year')
+        if not isinstance(year, int):
+            year = None
+        external = payload.get('externalIds') or {}
+        doi = normalize_doi(external.get('DOI') or '')
+        return LibraryEntry(
+            item_type='preprint',
+            title=title,
+            creators=[c for c in creators if c.family or c.given],
+            year=year,
+            date=str(payload.get('publicationDate') or ''),
+            doi=doi,
+            arxiv_id=arxiv_id,
+            abstract=str(payload.get('abstract') or ''),
+            language='en',
+            url='https://arxiv.org/abs/' + arxiv_id,
+        )
 
     def crossref_by_doi(self, doi: str) -> LibraryEntry | None:
         return resolve_crossref_doi(doi, lambda url: self._request_text(url, timeout=6.0, retries=1))
@@ -357,6 +429,18 @@ def _is_letter_spaced_header(text: str) -> bool:
     return text.count(' ') / max(1, len(text)) > 0.25
 
 
+def _is_aux_header_line(text: str) -> bool:
+    """arXiv 页边水印/DOI/邮箱等辅助行，不参与标题与作者识别。"""
+    stripped = str(text or '').strip()
+    if not stripped:
+        return True
+    if '@' in stripped:
+        return True
+    if re.match(r'(?i)^(arxiv|doi|http|https|www\.)', stripped):
+        return True
+    return False
+
+
 def extract_pdf_frontmatter(path: str | Path) -> str:
 
     pdf = Path(path)
@@ -379,8 +463,14 @@ def extract_pdf_frontmatter(path: str | Path) -> str:
                 if not text:
                     continue
                 max_size = max((float(span.get('size') or 0) for span in spans), default=0.0)
-                x0, y0, x1, y1 = block.get('bbox', (0, 0, 0, 0))
-                blocks.append({'text': _normalize_pdf_unicode(text), 'size': max_size, 'y0': float(y0), 'y1': float(y1)})
+                bx0, by0, bx1, by1 = (float(v) for v in block.get('bbox', (0, 0, 0, 0)))
+                # 竖排/旋转文本（如 arXiv 页边水印，bbox 高远大于宽）与 arXiv/DOI/邮箱行
+                # 只作页眉脚注，不应参与标题/作者候选。
+                if bx1 - bx0 > 0 and by1 - by0 > (bx1 - bx0) * 1.5:
+                    continue
+                if _is_aux_header_line(text):
+                    continue
+                blocks.append({'text': _normalize_pdf_unicode(text), 'size': max_size, 'y0': float(by0), 'y1': float(by1)})
                 for line in block.get('lines', []):
                     lspans = line.get('spans', [])
                     ltext = ' '.join(' '.join(str(span.get('text') or '') for span in lspans).split())
@@ -388,7 +478,12 @@ def extract_pdf_frontmatter(path: str | Path) -> str:
                         continue
                     lsize = max((float(span.get('size') or 0) for span in lspans), default=0.0)
                     lbbox = line.get('bbox', (0, 0, 0, 0))
-                    flines.append({'text': _normalize_pdf_unicode(ltext), 'size': lsize, 'y0': float(lbbox[1]), 'y1': float(lbbox[3])})
+                    lx0, ly0, lx1, ly1 = (float(v) for v in lbbox)
+                    if lx1 - lx0 > 0 and ly1 - ly0 > (lx1 - lx0) * 1.5:
+                        continue
+                    if _is_aux_header_line(ltext):
+                        continue
+                    flines.append({'text': _normalize_pdf_unicode(ltext), 'size': lsize, 'y0': float(ly0), 'y1': float(ly1)})
         finally:
             doc.close()
     except Exception:
@@ -398,18 +493,22 @@ def extract_pdf_frontmatter(path: str | Path) -> str:
 
     # 标题：按行 + 同字号连续行构成标题块，取顶部区域字号最大者。
     # 页眉（如期刊名 'P LAN ETARY SCI EN C E'）字号通常较小、全大写，被 size/全大写/字母间距规则剔除。
+    # 上界放宽到 200：书封/书名页大标题可达 100pt（如 Springer 封面），不能被 36 上限误杀。
     runs: list[dict] = []
     for l in flines:
         text = l['text'].strip()
-        if not (8 <= len(text) <= 350 and 1 <= len(text.split()) <= 40):
+        # 长度下界 4：书封大标题常被拆成短单词行（'Quantum' / 'Optics'），8 会误杀。
+        if not (4 <= len(text) <= 350 and 1 <= len(text.split()) <= 40):
             continue
         if l['y0'] >= abstract_y:
             continue
-        if l['size'] < 12 or l['size'] > 36:
+        if l['size'] < 10.5 or l['size'] > 200:
             continue
         if text.isupper() and len(text.split()) <= 4:
             continue
         if _is_letter_spaced_header(text):
+            continue
+        if _is_aux_header_line(text):
             continue
         if re.fullmatch(r'(?i)(reviews?|articles?|letters?|perspectives?|editorials?|research)', text):
             continue
@@ -422,12 +521,17 @@ def extract_pdf_frontmatter(path: str | Path) -> str:
         return ''
     title_run = max(runs, key=lambda r: (r['size'], -r['y0']))
     title = ' '.join(title_run['text'].split())
-    title_y1 = title_run['y1']
+    title_y0, title_y1 = title_run['y0'], title_run['y1']
+    # 作者候选：标题块上下 300pt 内、且不与标题块 y 区间重叠（书封上作者常在书名上方）。
     author_candidates = [
         b for b in blocks
-        if title_y1 <= b['y0'] < abstract_y
+        if title_y0 - 300 <= b['y0'] < abstract_y
+        and not (b['y0'] <= title_y1 and b['y1'] >= title_y0)
         and 4 <= len(b['text']) <= 600
+        and not _is_aux_header_line(b['text'])
+        and not (b['text'].isupper() and len(b['text'].split()) <= 8)
         and not re.search(r'(?i)^abstract\b|department|university|institute|laboratory|doi\.org|\bet\s+al\b|Sci\.?\s+Adv', b['text'])
+        and not re.search(r'(?i)\b(series|graduate|springer|publisher|edition|edited by|translated by|foreword|preface|doi\.org)\b', b['text'])
     ]
     authors = min(author_candidates, key=lambda b: b['y0'], default=None)
     author_text = _clean_pdf_author_line(authors['text']) if authors else ''
@@ -463,6 +567,71 @@ def _clean_pdf_author_line(value: str) -> str:
     text = re.sub(r'\b\d+\b', ' ', text)           # 兜底：任何残留的孤立数字
     text = re.sub(r'\s+', ' ', text).strip(' ,;')
     return text
+
+
+def _clean_author_markers(value: str) -> str:
+    """去掉作者行中的上标编号/脚注标记，保留人名序列。
+
+    处理 arXiv 与期刊常见写法：'A. Becker,1, 2, ∗ G. M. Koutentakis,3, † and P. Schmelcher1, 2, ‡'
+    → 'A. Becker, G. M. Koutentakis and P. Schmelcher'，供后续按逗号/and 拆分。
+    """
+    text = _normalize_pdf_unicode(value)
+    text = re.sub(r'[∗†‡§*#✉]+', ' ', text)
+    text = re.sub(r',\s*\d+(?:\s*,\s*\d+)*\s*', ' ', text)   # ,1, 2, → 空格
+    text = re.sub(r'(?<=[A-Za-z])\s+\d+(?=[,\s]|$)', ' ', text)  # Schmelcher 1, → Schmelcher
+    text = re.sub(r'\b\d+\b', ' ', text)                     # 兜底孤立数字
+    return re.sub(r'\s+', ' ', text).strip(' ,;')
+
+
+def _split_author_names(text: str) -> list[str]:
+    """拆分作者行：标准分隔符 → 『缩写+姓』序列 → 『缩写/全名+缩写+姓』混合。
+
+    覆盖三类常见写法：
+    - 'A. Becker, G. M. Koutentakis and P. Schmelcher'（逗号/and）
+    - 'C. Kealhofer W. Schneider D. Ehberger'（无分隔符的缩写+姓序列）
+    - 'D. F. Walls Gerard J. Milburn'（全名与缩写混合、无分隔符）
+    仅在能够完整覆盖整行时才按空格拆分，避免把正文误拆。
+    """
+    value = re.sub(r'\s+', ' ', str(text or '')).strip()
+    if not value:
+        return []
+    names = [n.strip(' ,;') for n in re.split(r'\s*[,;·•]\s*|\s+(?:and|&)\s+', value) if n.strip(' ,;')]
+    if len(names) >= 2:
+        return names
+
+    # 模式 2：整行由『缩写+姓』重复组成（'C. Kealhofer W. Schneider D. Ehberger'）
+    parts = re.findall(r'\b(?:[A-Z]\.\s*)+(?:[A-Z][a-zA-Z-]+)\b', value)
+    if len(parts) >= 2:
+        joined = ''.join(re.sub(r'[\s.,]', '', p) for p in parts).lower()
+        plain = re.sub(r'[\s.,]', '', value).lower()
+        if joined == plain:
+            return [re.sub(r'\s+', ' ', p).strip(' ,.') for p in parts]
+
+    # 模式 3：缩写与全名混合（'D. F. Walls Gerard J. Milburn'）
+    tokens = re.findall(r'[A-Z]\.|[A-Z][a-zA-Z-]+', value)
+    if len(tokens) >= 3:
+        plain = re.sub(r'[\s.,]', '', value).lower()
+        joined = ''.join(tokens).replace('.', '').lower()
+        if joined != plain:
+            return names
+        groups: list[list[str]] = []
+        cur: list[str] = []
+        for token in tokens:
+            is_abbr = token.endswith('.')
+            if cur and not cur[-1].endswith('.'):
+                # 上一个 token 是全名/姓；后跟缩写则继续（given 部分），否则收尾开新作者
+                if is_abbr:
+                    cur.append(token)
+                else:
+                    groups.append(cur)
+                    cur = [token]
+            else:
+                cur.append(token)
+        if cur:
+            groups.append(cur)
+        if len(groups) >= 2:
+            return [' '.join(g) for g in groups]
+    return names
 
 def metadata_from_markdown(markdown: str, filename: str = '') -> LibraryEntry:
     return metadata_from_text(markdown, filename=filename)
@@ -529,7 +698,7 @@ def metadata_from_text(text: str, filename: str = '') -> LibraryEntry:
     title_index = -1
     for idx, line in enumerate(lines[:80]):
         cleaned = re.sub(r'^#{1,6}\s*', '', line).strip()
-        if not cleaned or cleaned.lower().startswith(('doi:', 'arxiv:', 'abstract', '摘要')):
+        if not cleaned or cleaned.lower().startswith(('doi:', 'arxiv:', 'abstract', '摘要')) or '@' in cleaned:
             continue
         if re.search(r'^\d{4}\s*Vol|\bVol[.．]?\s*\d+\s*,\s*No[.．]?\s*\d+\b', cleaned, re.I):
             continue
@@ -558,14 +727,19 @@ def metadata_from_text(text: str, filename: str = '') -> LibraryEntry:
 
 
         for candidate in lines[title_index + 1:title_index + 5]:
-            clean = re.sub(r'[\*†‡§]+', '', _normalize_pdf_unicode(candidate)).strip()
-            if re.search(r'(?i)\b(abstract|department|university|institute|laboratory|center|school|college|address)\b', clean):
+            raw = _normalize_pdf_unicode(candidate).strip()
+            if re.search(r'(?i)\b(abstract|department|university|institute|laboratory|center|school|college|address)\b', raw):
                 break
-            if len(clean) > 600 or any(ch.isdigit() for ch in clean):
+            if len(raw) > 600:
                 continue
-            names = re.split(r'\s*,\s*|\s+(?:and|&)\s+|\s*;\s*', clean)
+            # arXiv/期刊作者行常带上标编号与脚注标记（如 'A. Becker,1, 2, ∗ G. M. Koutentakis,3'），
+            # 清洗后仍残留数字（年份/DOI 等）才跳过。
+            clean = _clean_author_markers(raw)
+            if not clean or re.search(r'\d', clean):
+                continue
+            names = _split_author_names(clean)
             names = [name.strip(' ,') for name in names if name.strip(' ,')]
-            # \u9632 "Family, Given" \u5355\u4f5c\u8005\u88ab\u8bef\u62c6\u6210\u4e24\u4eba
+            # "Family, Given" 单作者被误拆成两人
             if len(names) == 2 and all(' ' not in n for n in names):
                 names = [clean]
             names = [name for name in names if 2 <= len(name) <= 80]
@@ -625,6 +799,22 @@ def _normalize_pdf_unicode(value: str) -> str:
         'ﬀ': 'ff', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬃ': 'ffi', 'ﬄ': 'ffl',
         '\u00ad': '',
     }))
+
+
+def _meta_content(html: str, name: str) -> str:
+    match = re.search(r'<meta\s+name="' + re.escape(name) + r'"[^>]*content="([^"]*)"', str(html or ''), re.I)
+    return _unescape_html(match.group(1)).strip() if match else ''
+
+
+def _meta_all(html: str, name: str) -> list[str]:
+    return [
+        _unescape_html(match).strip()
+        for match in re.findall(r'<meta\s+name="' + re.escape(name) + r'"[^>]*content="([^"]*)"', str(html or ''), re.I)
+    ]
+
+
+def _unescape_html(value: str) -> str:
+    return _html.unescape(value) if value else ''
 
 
 def _adapt_arxiv(xml_text: str) -> LibraryEntry | None:

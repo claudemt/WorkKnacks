@@ -33,7 +33,7 @@ from .operation_dialog import open_operation
 
 
 class MainWindow(tk.Tk):
-    def __init__(self):
+    def __init__(self, start_dir: str | None = None):
         super().__init__()
         self.title('WorkKnacks · 文献工作台')
         fit_window(self, 1440, 860, min_width=900, min_height=620)
@@ -60,9 +60,17 @@ class MainWindow(tk.Tk):
         self._build_layout()
         self.after(120, self._poll)
 
-        remembered = config.get('LAST_PROJECT')
-        if remembered and Path(remembered).is_dir():
-            self._set_workspace(remembered)
+        target = None
+        if start_dir:
+            candidate = Path(start_dir).expanduser().resolve()
+            if candidate.is_dir():
+                target = candidate
+        if target is None:
+            remembered = config.get('LAST_PROJECT')
+            if remembered and Path(remembered).is_dir():
+                target = Path(remembered)
+        if target is not None:
+            self._set_workspace(str(target))
         else:
             self._show_empty()
 
@@ -921,8 +929,8 @@ def extract_doi_safe(text: str) -> str:
     return extract_doi(text)
 
 
-def main():
-    app = MainWindow()
+def main(start_dir: str | None = None):
+    app = MainWindow(start_dir=start_dir)
     app.mainloop()
 
 
