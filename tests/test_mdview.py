@@ -127,6 +127,86 @@ def test_fragment_handles_cjk_and_math():
 
 
 # ---------------------------------------------------------------------------
+# ATX 标题规范化：裸 # / #标题（无空格）应识别为标题，代码块内不误伤
+# ---------------------------------------------------------------------------
+
+def test_bare_hash_is_heading():
+    frag = mdview.markdown_to_fragment("#")
+    assert "<h1" in frag
+
+
+def test_hash_without_space_is_heading():
+    frag = mdview.markdown_to_fragment("#标题")
+    assert "<h1>标题</h1>" in frag
+
+
+def test_hash_with_space_still_heading():
+    frag = mdview.markdown_to_fragment("# 标题")
+    assert "<h1>标题</h1>" in frag
+
+
+def test_six_hashes_are_h6():
+    assert "<h6>标题</h6>" in mdview.markdown_to_fragment("######标题")
+    assert "<h6>标题</h6>" in mdview.markdown_to_fragment("###### 标题")
+
+
+def test_normalize_atx_headings_contract():
+    """规范化函数自身的契约：7 个及以上 # 不动；裸 # 与 #标题补空格；已有空格不动。"""
+    norm = mdview._normalize_atx_headings
+    assert norm("#######x") == "#######x"
+    assert norm("#######") == "#######"
+    assert norm("#标题") == "# 标题"
+    assert norm("#") == "# "
+    assert norm("# 标题") == "# 标题"
+    assert norm("> # 引用") == "> # 引用"
+    assert norm("- # 列表") == "- # 列表"
+    assert norm("    # 缩进代码") == "    # 缩进代码"
+
+
+def test_headings_inside_code_fence_untouched():
+    src = "```python\n# 这是注释\nx = 1\n```"
+    frag = mdview.markdown_to_fragment(src)
+    assert "# 这是注释" in frag
+    assert "<h1" not in frag
+
+
+def test_headings_in_quote_and_list_still_render():
+    """引用/列表里的 # 行不做规范化，交给解析器按原样渲染。"""
+    frag = mdview.markdown_to_fragment("> # 引用里的标题")
+    assert "<blockquote>" in frag and "<h1>引用里的标题</h1>" in frag
+    frag2 = mdview.markdown_to_fragment("- # 列表里的标题")
+    assert "<ul>" in frag2 and "<li>" in frag2 and "<h1>列表里的标题</h1>" in frag2
+
+
+def test_bom_at_file_start_no_longer_breaks_headings():
+    """UTF-8 BOM（\\ufeff）在行首会挡住 # 导致标题失效——必须剥离。"""
+    frag = mdview.markdown_to_fragment("\ufeff# 上大分")
+    assert "<h1>上大分</h1>" in frag
+    frag2 = mdview.markdown_to_fragment("\ufeff# 上大分\n\n正文")
+    assert "<h1>上大分</h1>" in frag2
+
+
+def test_render_payload_strips_leading_bom(server):
+    """/render 收到带 BOM 的 text 时应正确产出 h1（对应客户端编辑器场景）。"""
+    status, data = post(server.base_url + "/render", {"text": "\ufeff# 上大分", "path": "note.md", "have": []})
+    assert status == 200
+    html = data.get("blocks", {}).get(data["keys"][0], "")
+    assert "<h1>上大分</h1>" in html
+
+
+def test_edit_page_strips_bom_from_src(doc, server):
+    """打开带 BOM 的文件时，__SRC__ 不应再包含 \\ufeff，否则首行标题失效。"""
+    bom = doc["root"] / "bom.md"
+    bom.write_bytes(b"\xef\xbb\xbf" + "# 上大分\n".encode("utf-8"))
+    status, body = get(f"{server.base_url}/edit?path=bom.md&token={server.token}")
+    assert status == 200
+    m = re.search(r'const SRC=("(?:[^"\\]|\\.)*")', body)
+    assert m, "找不到 SRC 变量"
+    import json as _json
+    assert _json.loads(m.group(1)) == "# 上大分\n"   # BOM 已剥离，正文原样保留
+
+
+# ---------------------------------------------------------------------------
 # 打印页（导出 PDF 用的模板）
 # ---------------------------------------------------------------------------
 
@@ -323,7 +403,7 @@ def test_export_pdf_end_to_end(server, doc):
     这条比较慢（要起无头浏览器，约 10–30s），但它守的是最容易悄悄坏掉的几条不变量。
     """
     pytest.importorskip("fitz", reason="需要 PyMuPDF 才能量 PDF 几何")
-    import fitz
+    import pymupdf as fitz
 
     rel = mdview.export_pdf(server, doc["abs"], pt=9)
     out = doc["root"] / rel

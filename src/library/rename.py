@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -16,6 +18,17 @@ WINDOWS_RESERVED = {
     *(f'com{i}' for i in range(1, 10)),
     *(f'lpt{i}' for i in range(1, 10)),
 }
+
+# Windows 资源管理器 / PDF 阅读器等外壳组件按 260 字符的经典路径上限工作（260 含终止符，
+# 实际可用 259）；系统长路径开关与 Python 的 \\?\ 支持并不能让它们打开超长路径。
+# 用户会从资源管理器直接打开的最深产物是文件夹内的 PDF（/<base>/<base>.pdf），
+# 因此预算只约束 PDF 路径；notes/translations/parsed 等由 workknacks 自身读写
+# （Python 支持长路径、LaTeX 以相对路径在子目录编译、OneDrive 上限 400），不再额外收紧。
+# 文件夹重名冲突时名后会追加“ (N)”，预算需为其预留 2×冲突后缀的长度。
+WINDOWS_SHELL_PATH_LIMIT = 260
+_PDF_SUFFIX_LEN = len('/') + len('.pdf')
+_CONFLICT_SUFFIX_LEN = 4  # “ (2)” 常见冲突后缀
+_PATH_SAFETY_MARGIN = 2   # 260 含终止符的尾部缓冲
 
 
 @dataclass(slots=True)
@@ -224,14 +237,39 @@ def evaluate_identifier(entry: LibraryEntry, name: str, attrs: dict[str, str] | 
     return _apply_common(str(raw or ''), attrs)
 
 
-def build_name(entry: LibraryEntry, template: str | None = None, max_length: int = 180) -> str:
+def build_name(
+    entry: LibraryEntry,
+    template: str | None = None,
+    max_length: int = 180,
+    root: str | os.PathLike | None = None,
+) -> str:
     rendered = render_template(entry, template or DEFAULT_RENAME_TEMPLATE)
     cleaned = get_valid_file_name(rendered)
     if not cleaned:
         cleaned = get_valid_file_name(entry.title or entry.doi or entry.arxiv_id or 'Untitled')
-    if len(cleaned) > max_length:
-        cleaned = cleaned[:max_length].rstrip(' .-_')
+    limit = max_length
+    if root is not None:
+        root_len = len(str(Path(root).expanduser().resolve()))
+        safe = (
+            WINDOWS_SHELL_PATH_LIMIT
+            - root_len
+            - 2 * _CONFLICT_SUFFIX_LEN
+            - _PDF_SUFFIX_LEN
+            - _PATH_SAFETY_MARGIN
+        ) // 2
+        limit = min(limit, max(20, safe))
+    if len(cleaned) > limit:
+        cleaned = _truncate_at_word_boundary(cleaned, limit)
     return cleaned or 'Untitled'
+
+
+def _truncate_at_word_boundary(value: str, limit: int) -> str:
+    head = value[:limit].rstrip(' .-_')
+    if head != value:
+        cut = head.rfind(' ')
+        if cut > limit // 2:
+            head = head[:cut]
+    return head
 
 
 def get_valid_file_name(value: str) -> str:

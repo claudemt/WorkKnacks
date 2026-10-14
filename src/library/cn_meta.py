@@ -181,7 +181,7 @@ def parse_cn_filename(stem: Any) -> dict[str, Any]:
 
 def _collect_blocks(path: Path) -> tuple[list[dict[str, Any]], float]:
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         return [], 0.0
     try:
@@ -222,7 +222,7 @@ def _collect_lines(path: Path) -> tuple[list[dict[str, Any]], float]:
     而非对合并后的 block 跑正则。每行记录 文本 / 主导字号 / 包围盒。跨行同段由调用方拼接。
     """
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         return [], 0.0
     try:

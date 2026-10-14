@@ -53,22 +53,18 @@ class BatchDialog(tk.Toplevel):
 
     def _refresh(self):
         scan = scan_project(self.root_path, self.index.reload())
+        root_resolved = self.root_path.resolve()
         seen: set[Path] = set()
         paths: list[Path] = []
-        for path in [*scan.raw, *scan.organized]:
+        for path in scan.raw:
             path = path.resolve()
+            # 只选根目录散落的 PDF：已归档进文献文件夹的 PDF 不再参与批量识别。
+            if path.parent != root_resolved:
+                continue
             if path in seen or self._is_generated_pdf(path):
                 continue
             seen.add(path)
             paths.append(path)
-
-        for entry in self.index.entries():
-            for attachment in entry.attachments:
-                if not attachment.path or not entry.folder:
-                    continue
-                path = (self.root_path / entry.folder / attachment.path).resolve()
-                if path.is_file() and path.suffix.lower() == '.pdf' and path not in seen:
-                    seen.add(path); paths.append(path)
         self.paths = sorted(paths, key=lambda p: p.relative_to(self.root_path).as_posix().casefold())
         self.listbox.delete(0, tk.END)
         for path in self.paths:

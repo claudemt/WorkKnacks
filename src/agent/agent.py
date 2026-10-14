@@ -515,6 +515,9 @@ def _safe_target(root: Path, relative: str) -> Path:
         raise ValueError(f'Agent 改动路径越界：{relative}') from exc
     if is_sensitive_project_path(target, root):
         raise ValueError(f'Agent 不允许写入敏感/内部路径：{relative}')
+    if target.suffix.lower() == '.pdf':
+        # 底线：AI 只编辑文本产物，绝不写 PDF，防止误覆盖导致论文损坏。
+        raise ValueError(f'Agent 不允许修改 PDF 文件：{relative}')
     return target
 
 

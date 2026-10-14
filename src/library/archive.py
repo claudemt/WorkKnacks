@@ -11,6 +11,7 @@ from .entry import Attachment, LibraryEntry, normalize_doi
 from .history import HistoryStore
 from .index import LibraryIndex
 from .parts import parse_part
+from .pdf_safety import ensure_pdf_openable
 from .rename import build_name
 
 
@@ -60,7 +61,7 @@ def archive_pdf(
             raise FileExistsError(str(pdf))
         conflict_index = 0
     else:
-        base = build_name(entry, template or library_index.rename_template)
+        base = build_name(entry, template or library_index.rename_template, root=root_path)
         folder, pdf, conflict_index = _resolve_target(root_path, base, source)
         _snap(root_path, [source, *[p for _, p in sidecars], folder], library_index)
         folder.mkdir(parents=True, exist_ok=True)
@@ -85,6 +86,7 @@ def archive_pdf(
     )
     library_index.save()
     write_citation_bundle(folder, entry)
+    ensure_pdf_openable(pdf, label='归档后的 PDF')
     return ArchiveResult(entry=entry, folder=folder, pdf=pdf, original=source, conflict_index=conflict_index, document_role='primary')
 
 
@@ -108,10 +110,10 @@ def archive_supplement(
         duplicate = None
     if duplicate:
         entry = _merge_entry(duplicate, parent_entry)
-        folder = root_path / entry.folder if entry.folder else root_path / build_name(entry, template or library_index.rename_template)
+        folder = root_path / entry.folder if entry.folder else root_path / build_name(entry, template or library_index.rename_template, root=root_path)
     else:
         entry = parent_entry
-        folder = root_path / build_name(entry, template or library_index.rename_template)
+        folder = root_path / build_name(entry, template or library_index.rename_template, root=root_path)
     _snap(root_path, [source, *[p for _, p in sidecars], folder], library_index)
     folder.mkdir(parents=True, exist_ok=True)
     entry.folder = folder.relative_to(root_path).as_posix()
@@ -151,6 +153,7 @@ def archive_supplement(
     )
     library_index.save()
     write_citation_bundle(folder, entry)
+    ensure_pdf_openable(target, label='归档的补充材料 PDF')
     return ArchiveResult(entry=entry, folder=folder, pdf=target, original=source, conflict_index=0, document_role='supplement')
 
 
@@ -177,7 +180,7 @@ def archive_part_merge(
 
     entry = parent_entry
     entry.title = part.base
-    new_base = build_name(entry, template or library_index.rename_template)
+    new_base = build_name(entry, template or library_index.rename_template, root=root_path)
     old_folder = (root_path / entry.folder) if entry.folder else None
     current_pdf = None
     if old_folder and entry.files.get('pdf'):
@@ -247,6 +250,7 @@ def archive_part_merge(
     _rebuild_entry_mappings(library_index, entry, root_path)
     library_index.save()
     write_citation_bundle(target_folder, entry)
+    ensure_pdf_openable(target, label='并入的分卷 PDF')
     return ArchiveResult(entry=entry, folder=target_folder, pdf=target, original=source, conflict_index=0, document_role='part')
 
 
@@ -272,10 +276,12 @@ def rename_archived_entry(
         if entry.folder and entry.supplementary_attachments:
             return _rename_supplement_only_parent(root_path, entry, library_index, template)
         raise FileNotFoundError(str(current_pdf))
+    # 底线：改名不改变字节，但源 PDF 先校验，损坏在操作前就暴露。
+    ensure_pdf_openable(current_pdf, label='源 PDF')
     old_folder = current_pdf.parent
     old_name = current_pdf.name
     old_stem = current_pdf.stem
-    base = build_name(entry, template or library_index.rename_template)
+    base = build_name(entry, template or library_index.rename_template, root=root_path)
     target_folder, target_pdf, conflict_index = _resolve_target(root_path, base, current_pdf, allow_current=old_folder)
     if any(att.role == 'part' for att in entry.attachments):
         primary_marker = ''
@@ -292,7 +298,15 @@ def rename_archived_entry(
     )
     if target_folder != old_folder:
         target_folder.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(old_folder), str(target_folder))
+        try:
+            shutil.move(str(old_folder), str(target_folder))
+        except OSError:
+            # shutil.move 在 os.rename 失败时会退化为“复制 + 删除”，若源目录被占用
+            # （如 PDF 正被阅读器/预览打开），删除失败会留下一个半成品副本目录。
+            # 这里把已复制的半成品回滚掉，避免出现内容重复的两个文件夹。
+            if target_folder.exists() and old_folder.exists():
+                shutil.rmtree(target_folder, ignore_errors=True)
+            raise
         moved_current = target_folder / old_name
     else:
         moved_current = current_pdf
@@ -310,6 +324,7 @@ def rename_archived_entry(
     _rebuild_entry_mappings(library_index, entry, root_path)
     library_index.save()
     write_citation_bundle(target_folder, entry)
+    ensure_pdf_openable(target_pdf, label='重命名后的 PDF')
     return ArchiveResult(entry, target_folder, target_pdf, current_pdf, conflict_index, 'primary')
 
 
@@ -317,13 +332,15 @@ def _rename_supplement_only_parent(root: Path, entry: LibraryEntry, index: Libra
     old_folder = root / entry.folder
     if not old_folder.exists():
         raise FileNotFoundError(str(old_folder))
-    base = build_name(entry, template or index.rename_template)
+    base = build_name(entry, template or index.rename_template, root=root)
     target_folder = root / base
     if target_folder.exists() and target_folder.resolve() != old_folder.resolve():
         target_folder, _, _ = _resolve_target(root, base, old_folder / '__none__.pdf', allow_current=old_folder)
     if target_folder.resolve() != old_folder.resolve():
         shutil.move(str(old_folder), str(target_folder))
     _rename_supplement_attachments(target_folder, old_folder.name, target_folder.name, entry)
+    if entry.files.get('pdf') and (target_folder / str(entry.files['pdf'])).exists():
+        ensure_pdf_openable(target_folder / str(entry.files['pdf']), label='重命名后的 PDF')
     entry.folder = target_folder.relative_to(root).as_posix()
     _rebuild_entry_mappings(index, entry, root)
     index.save()
@@ -443,6 +460,8 @@ def _validate_pdf(root: str | os.PathLike[str], src: str | os.PathLike[str]) -> 
         source.relative_to(root_path)
     except ValueError as exc:
         raise ValueError('源文件必须位于项目根目录内') from exc
+    # 底线：源 PDF 先校验，坏文件在移动前就报错，绝不让损坏进入归档。
+    ensure_pdf_openable(source, label='源 PDF')
     return root_path, source
 
 

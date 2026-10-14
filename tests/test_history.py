@@ -9,7 +9,7 @@ from src.library.history import HistoryStore
 
 
 def _build(root: Path) -> Path:
-    (root / 'note-a.pdf').write_bytes(b'PDF-A')
+    (root / 'note-a.pdf').write_bytes(b'%PDF-1.4 PDF-A')
     (root / 'note-a').mkdir()
     (root / 'note-a' / 'citation.bib').write_text('@a{}')
     return root
@@ -24,11 +24,11 @@ def test_archive_move_undone():
     with tempfile.TemporaryDirectory() as d:
         root = _build(Path(d))
         hs = HistoryStore(root)
-        hs.before_mutation([])  # baseline
-        (root / 'note-a' / 'note-a.pdf').write_bytes(b'PDF-A')  # simulate archive move
+        hs.before_mutation([root / 'note-a.pdf'])  # 快照受影响源文件
+        (root / 'note-a' / 'note-a.pdf').write_bytes(b'%PDF-1.4 PDF-A')  # simulate archive move
         (root / 'note-a.pdf').unlink()
         hs.undo(None)
-        assert (root / 'note-a.pdf').read_bytes() == b'PDF-A'
+        assert (root / 'note-a.pdf').read_bytes() == b'%PDF-1.4 PDF-A'
         assert not (root / 'note-a' / 'note-a.pdf').exists()
         assert (root / 'note-a' / 'citation.bib').exists()
         assert hs.can_undo() is False
@@ -39,8 +39,8 @@ def test_two_step_undo_each_own_op():
     with tempfile.TemporaryDirectory() as d:
         root = _build(Path(d))
         hs = HistoryStore(root)
-        hs.before_mutation([])  # op1 baseline
-        (root / 'note-a' / 'note-a.pdf').write_bytes(b'PDF-A')
+        hs.before_mutation([root / 'note-a.pdf'])  # op1 快照源文件
+        (root / 'note-a' / 'note-a.pdf').write_bytes(b'%PDF-1.4 PDF-A')
         (root / 'note-a.pdf').unlink()
         hs.before_mutation([root / 'note-a'])  # op2 surgical
         (root / 'note-a' / 'note.md').write_text('note')
@@ -48,7 +48,7 @@ def test_two_step_undo_each_own_op():
         assert not (root / 'note-a' / 'note.md').exists()
         assert (root / 'note-a' / 'note-a.pdf').exists()
         hs.undo(None)  # revert op1
-        assert (root / 'note-a.pdf').read_bytes() == b'PDF-A'
+        assert (root / 'note-a.pdf').read_bytes() == b'%PDF-1.4 PDF-A'
         assert not (root / 'note-a' / 'note-a.pdf').exists()
         assert hs.can_undo() is False
 
@@ -58,7 +58,7 @@ def test_deleted_folder_recreated():
     with tempfile.TemporaryDirectory() as d:
         root = _build(Path(d))
         hs = HistoryStore(root)
-        hs.before_mutation([])
+        hs.before_mutation([root / 'note-a'])  # 快照受影响文件夹
         shutil.rmtree(root / 'note-a')
         hs.undo(None)
         assert (root / 'note-a' / 'citation.bib').read_text() == '@a{}'
@@ -121,7 +121,7 @@ def test_archive_pdf_undone():
     from src.core.project_paths import ProjectPaths
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
-        (root / 'draft.pdf').write_bytes(b'PDF')
+        (root / 'draft.pdf').write_bytes(b'%PDF-1.4')
         ProjectPaths.for_root(root).ensure()
         res = archive_pdf(root, root / 'draft.pdf', _entry())
         assert (root / 'draft.pdf').exists() is False
@@ -129,7 +129,7 @@ def test_archive_pdf_undone():
         hs = HistoryStore(root)
         assert hs.can_undo() is True
         hs.undo(None)
-        assert (root / 'draft.pdf').read_bytes() == b'PDF'
+        assert (root / 'draft.pdf').read_bytes() == b'%PDF-1.4'
         assert not folder.exists()
         assert hs.can_undo() is False
 
@@ -190,7 +190,7 @@ def test_rename_archived_entry_when_target_differs_does_not_crash():
     from src.library.index import LibraryIndex
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
-        (root / 'draft.pdf').write_bytes(b'PDF')
+        (root / 'draft.pdf').write_bytes(b'%PDF-1.4')
         ProjectPaths.for_root(root).ensure()
         res = archive_pdf(root, root / 'draft.pdf', _entry(title='旧标题', year=2020))
         idx = LibraryIndex(root)
@@ -214,7 +214,7 @@ def test_rename_archived_entry_undone():
     from src.library.index import LibraryIndex
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
-        (root / 'draft.pdf').write_bytes(b'PDF')
+        (root / 'draft.pdf').write_bytes(b'%PDF-1.4')
         ProjectPaths.for_root(root).ensure()
         res = archive_pdf(root, root / 'draft.pdf', _entry())
         idx = LibraryIndex(root)
@@ -224,6 +224,6 @@ def test_rename_archived_entry_undone():
         assert res.folder.exists()
         assert hs.can_undo() is True
         hs.undo(None)  # revert archive -> back to loose pdf
-        assert (root / 'draft.pdf').read_bytes() == b'PDF'
+        assert (root / 'draft.pdf').read_bytes() == b'%PDF-1.4'
         assert not res.folder.exists()
         assert hs.can_undo() is False

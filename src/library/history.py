@@ -9,6 +9,7 @@ from pathlib import Path
 
 from src.core.config import config
 from src.core.project_paths import ProjectPaths
+from src.library.pdf_safety import ensure_pdf_openable
 
 # `.workknacks` 下不纳入快照/还原的子目录。
 # `state` 排除：index.json 单独拷贝还原，整目录还原会冲掉 agent.json/workspace.json。
@@ -189,17 +190,13 @@ class HistoryStore:
 
             listing: list[str] = []
             records: list[dict] = []
-            if is_baseline:
-                # 全量基线：只拷贝顶层条目（copytree 递归），清单记录全部路径。
-                for _path, rel in self._iter_project():
-                    listing.append(rel)
-                    if '/' not in rel:
-                        _copy_into(snap_dir, self.root / rel, rel, records)
-            else:
-                for _path, rel in self._iter_project():
-                    listing.append(rel)
-                for rel in self._resolve_affected(affected):
-                    _copy_into(snap_dir, self.root / rel, rel, records)
+            # 只快照本次受影响路径（含首次：基线语义保留在清单记录里，不再整库复制）。
+            # 原先首次操作会 copytree 整个项目（含全部 PDF），是 .workknacks 急剧膨胀、
+            # 用户反复删除它的根源；受影响路径已足够支撑撤回还原与孤儿清理。
+            for _path, rel in self._iter_project():
+                listing.append(rel)
+            for rel in self._resolve_affected(affected):
+                _copy_into(snap_dir, self.root / rel, rel, records)
 
             (snap_dir / 'listing.json').write_text(
                 json.dumps(listing, ensure_ascii=False), encoding='utf-8',
@@ -287,6 +284,20 @@ class HistoryStore:
         elif any(rec.get('rel') == 'index.json' and not rec.get('existed') for rec in records):
             _remove_path(idx_target)
             _remove_path(idx_target.with_suffix('.json.bak'))
+
+        # 底线：撤回恢复的 PDF 必须字节完好且路径可被外壳打开；任一失败则整体报错，
+        # 撤回步保留在清单中，用户可重试或继续排查。
+        failed: list[str] = []
+        for rec in records:
+            rel = rec.get('rel')
+            if not rel or not rec.get('existed') or rec.get('is_dir') or Path(rel).suffix.lower() != '.pdf':
+                continue
+            try:
+                ensure_pdf_openable(self.root / rel, label=f'撤回的 PDF「{Path(rel).name}」')
+            except RuntimeError as exc:
+                failed.append(str(exc))
+        if failed:
+            raise RuntimeError('撤回后 PDF 校验失败：\n' + '\n'.join(failed))
 
         shutil.rmtree(snap_dir, ignore_errors=True)
 

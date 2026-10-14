@@ -13,10 +13,17 @@ for %%i in ("%~dp0..\main.py") do set "WORKKNACKS=%%~fi"
 set "PY="
 set "PYW="
 
-rem --- use python for setup; prefer pythonw for the registered opener ---
-for /f "delims=" %%i in ('where python 2^>nul') do if not defined PY set "PY=%%i"
+rem --- use python for setup; prefer pythonw for the registered opener.
+rem      Prefer a real install under "C:\Program Files\Python*" first, so
+rem      the registered command never points at a Store stub or a sandbox
+rem      runtime that can vanish from PATH. Fall back to PATH only then. ---
+for /d %%D in ("C:\Program Files\Python*") do (
+    if exist "%%D\pythonw.exe" set "PYW=%%D\pythonw.exe"
+    if exist "%%D\python.exe" set "PY=%%D\python.exe"
+)
+if not defined PYW for /f "delims=" %%i in ('where pythonw 2^>nul') do if not defined PYW set "PYW=%%i"
+if not defined PY  for /f "delims=" %%i in ('where python 2^>nul')  do if not defined PY  set "PY=%%i"
 if not defined PY goto :nopython
-for /f "delims=" %%i in ('where pythonw 2^>nul') do if not defined PYW set "PYW=%%i"
 if not defined PYW set "PYW=%PY%"
 
 echo Downloading Markdown editor resources...
@@ -31,6 +38,15 @@ reg add "HKCU\Software\Classes\.md"            /ve /t REG_SZ /d "WorkKnacks.Mark
 reg add "HKCU\Software\Classes\.markdown"      /ve /t REG_SZ /d "WorkKnacks.Markdown" /f >nul
 reg add "HKCU\Software\Classes\WorkKnacks.Markdown" /ve /t REG_SZ /d "WorkKnacks Markdown" /f >nul
 reg add "HKCU\Software\Classes\WorkKnacks.Markdown\shell\open\command" /ve /t REG_SZ /d "\"%PYW%\" \"%WORKKNACKS%\" --markdown \"%%1\"" /f >nul
+
+rem --- drop any stale "Open with" override (UserChoice) from
+rem      FileExts; if present it outranks the class mapping above,
+rem      and reg.exe cannot remove it (protected ACL), so use the
+rem      PowerShell helper next to this script ---
+if exist "%~dp0clear-userchoice.ps1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0clear-userchoice.ps1"
+)
+echo.
 
 echo Done. Double-clicking any .md / .markdown will now open the WorkKnacks editor.
 echo.

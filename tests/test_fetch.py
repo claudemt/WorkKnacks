@@ -82,7 +82,7 @@ def test_parse_ocr_output_dispatches_latex_vs_markdown():
 
 def test_fetch_cjk_path_merges_openalex_instead_of_replacing(tmp_path):
     """中文路径命中 OpenAlex 时应合并填空（保留文件名标题/作者），而非整体替换。"""
-    import fitz
+    import pymupdf as fitz
     pdf = tmp_path / '李浩 - 2024 - 某标题.pdf'
     doc = fitz.open()
     page = doc.new_page()

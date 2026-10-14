@@ -182,7 +182,7 @@ def _md_fallback(text: str) -> str:
         if not ln.strip():
             flush()
             continue
-        h = re.match(r"^(#{1,6})\s+(.*)$", ln)
+        h = re.match(r"^(#{1,6})(?!#)[ \t]*(.*)$", ln)
         if h:
             flush()
             out.append(f"<h{len(h.group(1))}>{_inline(h.group(2))}</h{len(h.group(1))}>")
@@ -303,8 +303,46 @@ def _restore_math_regions(frag: str, store: dict) -> str:
     )
 
 
+def _normalize_atx_headings(text: str) -> str:
+    """兼容“裸 #”与“#标题（无空格）”的 ATX 标题规范化。
+
+    仅处理行首 0~3 个空格 + 1~6 个 # 的行；跳过代码围栏；7 个及以上 #（如
+    #######）不是标题；引用/列表/缩进代码等行首非 # 的不处理。
+    """
+    lines = text.split("\n")
+    out: list[str] = []
+    fence: tuple[str, int] | None = None
+    for ln in lines:
+        m = _FENCE_RE.match(ln)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1] and not m.group(2).strip():
+                fence = None
+            out.append(ln)
+            continue
+        if m:
+            fence = (m.group(1)[0], len(m.group(1)))
+            out.append(ln)
+            continue
+        hm = re.match(r"^( {0,3})(#{1,6})(?!#)([^\n]*)$", ln)
+        if hm:
+            lead, hashes, rest = hm.group(1), hm.group(2), hm.group(3)
+            stripped = rest.rstrip(" \t")
+            tail = rest[len(stripped):]
+            if not stripped:
+                out.append(lead + hashes + " " + tail)      # 裸 # → 空标题
+            elif stripped[0].isspace():
+                out.append(ln)                               # 已有空格/制表符，保持原样
+            else:
+                out.append(lead + hashes + " " + rest)       # #标题 → 补一个空格
+            continue
+        out.append(ln)
+    return "\n".join(out)
+
+
 def markdown_to_fragment(text: str) -> str:
+    text = str(text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     toks, store = _protect_math_regions(text)
+    toks = _normalize_atx_headings(toks)
     try:
         import markdown
         frag = markdown.markdown(
@@ -536,17 +574,17 @@ const _oSn=saveNow; saveNow=async function(){ await _oSn(); _savedText=source.va
 let _flashT=null;
 function flash(el){ if(el&&el.classList){ el.classList.add('jumpfl'); clearTimeout(_flashT); _flashT=setTimeout(function(){ el.classList.remove('jumpfl'); },900); } }
 function srcHeadLines(){
-  const t=source.value.split('\n'), out=[]; let code=false;
+  const t=srcLines(source.value), out=[]; let code=false;
   for(let i=0;i<t.length;i++){
     const s=t[i].replace(/^\s+/,'');
     if(code){ if(s.indexOf('```')===0) code=false; continue; }
     if(s.indexOf('```')===0){ code=true; continue; }
-    if(/^#{1,6}(\s|$)/.test(s)) out.push(i);
+    if(/^#{1,6}(?!#)/.test(s)) out.push(i);
   }
   return out;
 }
-function caretLine(){ const p=source.selectionStart, v=source.value; let n=0; for(let i=0;i<p&&i<v.length;i++) if(v.charCodeAt(i)===10)n++; return n; }
-function headEls(){ return Array.prototype.slice.call(preview.querySelectorAll('h1,h2,h3,h4,h5,h6')); }
+function caretLine(){ return srcLines(source.value.slice(0,source.selectionStart)).length-1; }
+function headEls(){ return Array.prototype.slice.call(preview.querySelectorAll('h1,h2,h3,h4,h5,h6')).filter(function(el){ return !el.closest('blockquote,li,td,th'); }); }
 function scrollTopOf(el){ return preview.scrollTop + (el.getBoundingClientRect().top - preview.getBoundingClientRect().top); }
 function jumpByRatio(dst,srcEl){ const maxS=Math.max(1,srcEl.scrollHeight-srcEl.clientHeight); const maxD=Math.max(1,dst.scrollHeight-dst.clientHeight); const r=(srcEl.scrollTop||0)/maxS; dst.scrollTop=r*maxD; }
 function jumpToPrev(){
@@ -568,7 +606,7 @@ function jumpToSrc(){
   if(idx<0) idx=0;
   const j=Math.min(idx,els.length-1);
   const line=ls[Math.min(idx,ls.length-1)];
-  const parts=source.value.split('\n'); let off=0; const g=Math.min(line,parts.length-1);
+  const parts=srcLines(source.value); let off=0; const g=Math.min(line,parts.length-1);
   for(let k=0;k<g;k++) off+=parts[k].length+1;
   source.setSelectionRange(off,off);
   source.scrollTop=(g/Math.max(1,parts.length))*(source.scrollHeight-source.clientHeight);
@@ -651,7 +689,8 @@ _hlSty.textContent=[
 'body.prev-max .srcwrap{display:none}',
 'body:not(.srchl) .mdhl{display:none}',
 'body.srchl #source{color:transparent;caret-color:#4a90e2}',
-'body.srchl #source::selection{background:rgba(74,144,226,.28)}',
+'body.srchl #source::selection{background:rgba(74,144,226,.28);color:#24292f}',
+'@media (prefers-color-scheme:dark){body.srchl #source::selection{color:#e6edf3}}',
 'body.srchl #source::placeholder{color:rgba(128,128,128,.62)}',
 'body.srchl-cmp .mdhl{display:none}',
 'body.srchl-cmp #source{color:inherit}',
@@ -682,6 +721,7 @@ document.head.appendChild(_hlSty);
 
 const MM_PAD=80, MM_SMALL=400, MM_DELAY=90;
 let MM_ON=false, MM_LH=22.4, MM_LINES=[], MM_ESC=[], MM_INFO=[], MM_CODE=new Map(), MM_WIN=[-1,-1], MM_TIMER=null, MM_RAFP=0, MM_SEG=null, MM_WINTXT=null, MM_UPTXT=null, MM_DNTXT=null;
+function srcLines(v){ return String(v).replace(/^\ufeff/,'').split(/\r\n|\r|\n/); }
 function mmEsc(s){ return (s.indexOf('&')>=0||s.indexOf('<')>=0||s.indexOf('>')>=0)?s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'):s; }
 const MM_INLINE=/(`+[^`]*`+)|(\*\*[^*]+\*\*|__[^_]+__)|(\*[^*]+\*|(?<![0-9A-Za-z_])_[^_\n]+_(?![0-9A-Za-z_]))|(!?\[[^\]\n]*\]\([^)\n]*\))|(\\[\[\]()]|\$\$[^$\n]*\$\$|\$[^$\n]*\$|\\[A-Za-z]+)/g;
 function mmInl(s){
@@ -819,7 +859,7 @@ function mmRender(force){
 }
 function mmRefresh(){
   MM_LH=mmLineH();
-  MM_LINES=source.value.split('\n');
+  MM_LINES=srcLines(source.value);
   const n=MM_LINES.length;
   MM_ESC=new Array(n);
   for(let i=0;i<n;i++) MM_ESC[i]=mmEsc(MM_LINES[i]);
@@ -831,6 +871,7 @@ function mmRefresh(){
 function mmSchedule(){
   if(!MM_ON)return;
   if(MM_TIMER)clearTimeout(MM_TIMER);
+  if(MM_LINES.length<=MM_SMALL){ mmRefresh(); return; }   // 小文档输入即刻刷新，避免文字延迟出现
   MM_TIMER=setTimeout(function(){ MM_TIMER=null; mmRefresh(); },MM_DELAY);
 }
 function mmSet(on){
@@ -962,7 +1003,7 @@ VIEW_TEMPLATE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>__TITLE__</title><style>__CSS__</style>__HIGHLIGHT____MATHJAX__</head>
 <body class="view">
-<a class="back" href="javascript:window.close()">✕ 关闭</a>
+<a class="back" href="javascript:if(history.length>1){history.back()}else{window.close()}">✕ 关闭</a>
 <article id="content"></article>
 <script>
 const REL=__REL__; const SRC=__SRC__;
@@ -1032,7 +1073,7 @@ def clamp_pt(value) -> float:
 
 
 def _print_html(path: Path, server: "MDViewServer", pt: float = PRINT_PT_DEFAULT) -> str:
-    source = path.read_text(encoding="utf-8", errors="replace")
+    source = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
     rel = server._relative(path)
     frag = markdown_to_fragment(source)
     frag = _relativize(frag, server.root, rel)
@@ -1579,7 +1620,7 @@ class MDViewServer:
                 server._note()
                 try:
                     if parsed.path == "/render":
-                        text = str(payload.get("text") or "")
+                        text = str(payload.get("text") or "").lstrip("\ufeff")
                         rel = str(payload.get("path") or "")
                         pairs = render_blocks(text, server.root, rel)
                         have = payload.get("have")
@@ -1646,7 +1687,7 @@ class MDViewServer:
                     if not secrets.compare_digest(token, server.token):
                         self.send_error(HTTPStatus.FORBIDDEN)
                         return
-                source = path.read_text(encoding="utf-8", errors="replace")
+                source = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
                 rel = server._relative(path)
                 title = html.escape(path.name)
                 if is_edit:

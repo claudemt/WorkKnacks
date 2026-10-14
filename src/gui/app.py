@@ -514,6 +514,23 @@ class MainWindow(tk.Tk):
             if entry.folder and (self.library_index.root / entry.folder).resolve() == path.parent.resolve()
         ), None)
 
+        if (
+            folder_parent is None and not existing and not mapping
+            and path.parent.resolve() != self.workspace.root.resolve()
+        ):
+            rel_parent = path.parent.relative_to(self.workspace.root).as_posix()
+            if not any(
+                part in {'parsed', 'translations', 'notes'} or part.startswith('.')
+                for part in rel_parent.split('/')
+            ):
+                # 兼容场景：.workknacks 被用户删除后索引为空，而该 PDF 位于已有文献文件夹内。
+                # 按所在文件夹原地登记并重命名，而不是把它当作新文献归档成重复文件夹。
+                placeholder = LibraryEntry(title=path.parent.name, item_type='document', folder=rel_parent)
+                placeholder.files['pdf'] = path.name
+                confirmed = self._preserve_entry_identity(placeholder, confirmed)
+                self._save_existing_info(path, confirmed)
+                return
+
         if not (supplement and supplement.is_supplement) and folder_parent and not mapping:
             from src.library.parts import is_part_of, parse_part
             cand_part = parse_part(path.stem) or parse_part(confirmed.title)
@@ -827,6 +844,11 @@ class MainWindow(tk.Tk):
         target = path.with_name(new_name)
         if target.exists():
             raise FileExistsError(str(target))
+        if len(str(target.resolve())) >= 260:
+            raise ValueError(
+                f'新名称过长：重命名后的完整路径将达 {len(str(target.resolve()))} 字符，'
+                '超过 260 字符上限，资源管理器/阅读器无法打开。请缩短名称。'
+            )
         was_dir = path.is_dir()
         entry = self.library_index.entry_for_path(path) if not was_dir else None
         old_rel = path.relative_to(self.library_index.root).as_posix()

@@ -400,7 +400,7 @@ def extract_pdf_text(path: str | Path, max_pages: int = 3) -> str:
         return ''
 
     try:
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open(str(path))
         try:
             return '\n'.join(doc[i].get_text('text') for i in range(min(max_pages, doc.page_count)))
@@ -447,7 +447,7 @@ def extract_pdf_frontmatter(path: str | Path) -> str:
     if not pdf.is_file():
         return ''
     try:
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open(str(pdf))
         try:
             if doc.page_count < 1:

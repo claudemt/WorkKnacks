@@ -18,6 +18,7 @@ config/.env.local
 .workknacks/sessions/
 .workknacks/state/
 .workknacks/tmp/
+.workknacks/*.txt
 
 # Generated artifacts
 src/library/assets/mdview/

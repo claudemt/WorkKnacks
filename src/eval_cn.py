@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import fitz  # noqa: E402
+import pymupdf as fitz  # noqa: E402
 
 from src.library.cn_meta import extract_cn_metadata  # noqa: E402
 
