@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-
 from __future__ import annotations
 
 import argparse
@@ -102,7 +100,6 @@ def _ensure_assets() -> dict:
 
 
 def prepare_assets() -> dict[str, bool]:
-    """Download missing browser resources into the ignored local cache."""
     return dict(_ensure_assets())
 
 
@@ -304,11 +301,6 @@ def _restore_math_regions(frag: str, store: dict) -> str:
 
 
 def _normalize_atx_headings(text: str) -> str:
-    """兼容“裸 #”与“#标题（无空格）”的 ATX 标题规范化。
-
-    仅处理行首 0~3 个空格 + 1~6 个 # 的行；跳过代码围栏；7 个及以上 #（如
-    #######）不是标题；引用/列表/缩进代码等行首非 # 的不处理。
-    """
     lines = text.split("\n")
     out: list[str] = []
     fence: tuple[str, int] | None = None
@@ -329,11 +321,11 @@ def _normalize_atx_headings(text: str) -> str:
             stripped = rest.rstrip(" \t")
             tail = rest[len(stripped):]
             if not stripped:
-                out.append(lead + hashes + " " + tail)      # 裸 # → 空标题
+                out.append(lead + hashes + " " + tail)
             elif stripped[0].isspace():
-                out.append(ln)                               # 已有空格/制表符，保持原样
+                out.append(ln)
             else:
-                out.append(lead + hashes + " " + rest)       # #标题 → 补一个空格
+                out.append(lead + hashes + " " + rest)
             continue
         out.append(ln)
     return "\n".join(out)
@@ -457,7 +449,7 @@ def _next_state(state, ln: str):
     return ("math", d) if d else None
 
 
-def split_md_blocks(text: str) -> list:
+def block_ranges(text: str) -> tuple:
     lines = str(text).split("\n")
     n = len(lines)
     ranges: list = []
@@ -485,7 +477,12 @@ def split_md_blocks(text: str) -> list:
             merged[-1][1] = e
         else:
             merged.append([s, e])
-    return ["\n".join(lines[s:e]) for s, e in merged]
+    return lines, merged
+
+
+def split_md_blocks(text: str) -> list:
+    lines, ranges = block_ranges(text)
+    return ["\n".join(lines[s:e]) for s, e in ranges]
 
 
 def block_key(file_rel: str, src: str) -> str:
@@ -520,16 +517,18 @@ def _cache_put(key: tuple, val: str) -> None:
             _block_cache_chars -= len(v)
 
 
-def render_blocks(text: str, root: Path, file_rel: str = "") -> list:
+def render_blocks_with_lines(text: str, root: Path, file_rel: str = "") -> list:
     text = str(text)
     if _GLOBAL_DEF_RE.search(text):
         frag = markdown_to_fragment(text)
         if file_rel:
             frag = _relativize(frag, root, file_rel)
-        return [(block_key(file_rel, text), frag)]
+        return [(block_key(file_rel, text), frag, 0)]
 
+    lines, ranges = block_ranges(text)
     out = []
-    for src in split_md_blocks(text):
+    for s, e in ranges:
+        src = "\n".join(lines[s:e])
         key = block_key(file_rel, src)
         ck = (str(root), key)
         frag = _cache_get(ck)
@@ -538,8 +537,12 @@ def render_blocks(text: str, root: Path, file_rel: str = "") -> list:
             if file_rel:
                 frag = _relativize(frag, root, file_rel)
             _cache_put(ck, frag)
-        out.append((key, frag))
+        out.append((key, frag, s))
     return out
+
+
+def render_blocks(text: str, root: Path, file_rel: str = "") -> list:
+    return [(k, h) for k, h, _ln in render_blocks_with_lines(text, root, file_rel)]
 
 
 EXTRA_JS = r'''
@@ -550,67 +553,96 @@ const _savedMsg=document.createElement('span');
 _savedMsg.className='savedbar'; _savedMsg.setAttribute('aria-hidden','true'); document.body.appendChild(_savedMsg);
 let _savedT=null;
 function showSaved(txt,bad){ _savedMsg.textContent=txt; _savedMsg.classList.toggle('bad',!!bad); _savedMsg.classList.add('on'); clearTimeout(_savedT); _savedT=setTimeout(function(){ _savedMsg.classList.remove('on'); },1500); }
-async function manualSave(){
-  try{
-    const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:REL,text:source.value,token:TOK})});
-    if(r.ok){ _savedText=source.value; _setDirty(false); showSaved('已保存',false); }
-    else{ _setDirty(true); showSaved('保存失败',true); }
-  }catch(_){ _setDirty(true); showSaved('保存失败',true); }
-}
-let _savedText=SRC;
+// 打字路径上只累加计数器，绝不做全文比对：大文档下「当前文本 === 已存文本」
+// 是 O(n) 扫描，每敲一个字都跑一次，正是输入发黏的来源。
+let _editSeq=0, _savedSeq=0;
 const _dirSty=document.createElement('style');
 _dirSty.textContent='.dirsav{display:inline-flex;align-items:center;gap:6px;font:12px/1.2 ui-sans-serif,system-ui,sans-serif;padding:4px 10px;border-radius:999px;background:rgba(127,127,127,.13);margin-right:4px;user-select:none}.dirsav::before{content:"";width:8px;height:8px;border-radius:50%;flex:none;transition:background .2s}.dirsav.clean{opacity:.75}.dirsav.clean::before{background:#2f9e5f}.dirsav.unsaved{opacity:1;font-weight:600}.dirsav.unsaved::before{background:#e6a700}';
 document.head.appendChild(_dirSty);
 const _dir=document.createElement('span');
 _dir.className='dirsav clean'; _dir.textContent='已保存'; _dir.title='无改动';
 pathEl.parentNode.insertBefore(_dir,pathEl);
+let _dirtyNow=false;
 function _setDirty(b){
+  b=!!b;
+  if(b===_dirtyNow) return;              // 状态没变就不碰 DOM，避免每次按键触发样式重算
+  _dirtyNow=b;
   _dir.classList.toggle('unsaved',b); _dir.classList.toggle('clean',!b);
   _dir.textContent=b?'未保存':'已保存';
   _dir.title=b?'未保存 · Ctrl+S':'无改动';
 }
-source.addEventListener('input',function(){ if(source.value!==_savedText) _setDirty(true); });
-const _oSn=saveNow; saveNow=async function(){ await _oSn(); _savedText=source.value; _setDirty(false); };
+source.addEventListener('input',function(){ _editSeq++; _setDirty(true); pdfRel=null; scheduleSave(); });
 let _flashT=null;
 function flash(el){ if(el&&el.classList){ el.classList.add('jumpfl'); clearTimeout(_flashT); _flashT=setTimeout(function(){ el.classList.remove('jumpfl'); },900); } }
-function srcHeadLines(){
-  const t=srcLines(source.value), out=[]; let code=false;
-  for(let i=0;i<t.length;i++){
-    const s=t[i].replace(/^\s+/,'');
-    if(code){ if(s.indexOf('```')===0) code=false; continue; }
-    if(s.indexOf('```')===0){ code=true; continue; }
-    if(/^#{1,6}(?!#)/.test(s)) out.push(i);
+// 给每个预览块贴上「源码起始行」：/render 返回的 lines 与 keys 一一对应，
+// 而 preview.children 的顺序就是 keys 的顺序，按序贴即可（块增删也不用特殊处理）。
+const _applyBlocksRaw=_applyBlocks;
+_applyBlocks=function(d){
+  const made=_applyBlocksRaw(d);
+  const lines=(d&&d.lines)||[];
+  const kids=preview.children;
+  for(let i=0;i<kids.length;i++){
+    const el=kids[i];
+    if(!el.getAttribute) continue;
+    const v=lines[i];
+    if(v==null){ if(el.hasAttribute('data-l')) el.removeAttribute('data-l'); }
+    else if(el.getAttribute('data-l')!==String(v)) el.setAttribute('data-l',String(v));
   }
-  return out;
-}
+  return made;
+};
 function caretLine(){ return srcLines(source.value.slice(0,source.selectionStart)).length-1; }
-function headEls(){ return Array.prototype.slice.call(preview.querySelectorAll('h1,h2,h3,h4,h5,h6')).filter(function(el){ return !el.closest('blockquote,li,td,th'); }); }
 function scrollTopOf(el){ return preview.scrollTop + (el.getBoundingClientRect().top - preview.getBoundingClientRect().top); }
 function jumpByRatio(dst,srcEl){ const maxS=Math.max(1,srcEl.scrollHeight-srcEl.clientHeight); const maxD=Math.max(1,dst.scrollHeight-dst.clientHeight); const r=(srcEl.scrollTop||0)/maxS; dst.scrollTop=r*maxD; }
+// ---------- 源码行 ↔ 预览块 的双向定位 ----------
+// 每个预览块都带 data-l（该块在源码里的起始行），来自 /render 的 lines[];
+// 比「只按标题行对齐」精确得多：正文段落、代码块、列表都能对上。
+function blockLine(el){
+  if(!el||!el.getAttribute) return -1;
+  const v=el.getAttribute('data-l');
+  if(v==null) return -1;
+  const n=parseInt(v,10);
+  return isNaN(n)?-1:n;
+}
+function blockAtLine(line){
+  const kids=preview.children; let hit=null;
+  for(let i=0;i<kids.length;i++){
+    const l=blockLine(kids[i]);
+    if(l<0) continue;
+    if(l<=line) hit=kids[i]; else break;     // 块按行号升序，越过就可以停
+  }
+  return hit;
+}
+function blockAtTop(){
+  const kids=preview.children, probe=preview.scrollTop+4; let hit=null;
+  for(let i=0;i<kids.length;i++){
+    const l=blockLine(kids[i]);
+    if(l<0) continue;
+    if(scrollTopOf(kids[i])<=probe) hit=kids[i]; else break;
+  }
+  return hit;
+}
 function jumpToPrev(){
+  const line=caretLine();
   clearView();
-  const els=headEls(), ls=srcHeadLines(), cl=caretLine();
-  if(!ls.length||!els.length){ jumpByRatio(preview,source); return; }
-  let idx=-1; for(let i=0;i<ls.length;i++){ if(ls[i]<=cl) idx=i; else break; }
-  if(idx<0){ preview.scrollTop=0; return; }
-  const el=els[Math.min(idx,els.length-1)];
-  preview.scrollTop=Math.max(0,scrollTopOf(el)-preview.clientHeight*0.12);
+  const el=blockAtLine(line);
+  if(!el){ jumpByRatio(preview,source); return; }
+  preview.scrollTop=Math.max(0,scrollTopOf(el)-preview.clientHeight*0.10);
   flash(el);
 }
 function jumpToSrc(){
+  // 先在预览还保持原尺寸时量出「顶部是哪个块」，再切视图（切了尺寸会变）
+  const el=blockAtTop();
+  const line=el?blockLine(el):0;
   clearView(); source.focus();
-  const els=headEls(), ls=srcHeadLines();
-  if(!ls.length||!els.length){ jumpByRatio(source,preview); return; }
-  const probe=preview.scrollTop+preview.clientHeight*0.12;
-  let idx=-1; for(let i=0;i<els.length;i++){ if(scrollTopOf(els[i])<=probe) idx=i; else break; }
-  if(idx<0) idx=0;
-  const j=Math.min(idx,els.length-1);
-  const line=ls[Math.min(idx,ls.length-1)];
-  const parts=srcLines(source.value); let off=0; const g=Math.min(line,parts.length-1);
-  for(let k=0;k<g;k++) off+=parts[k].length+1;
-  source.setSelectionRange(off,off);
-  source.scrollTop=(g/Math.max(1,parts.length))*(source.scrollHeight-source.clientHeight);
-  flash(els[j]);
+  const parts=srcLines(source.value);
+  const g=Math.max(0,Math.min(line<0?0:line,parts.length-1));
+  let off=0; for(let k=0;k<g;k++) off+=parts[k].length+1;
+  try{ source.setSelectionRange(off,off); }catch(_){}
+  // 用覆盖层实测的行偏移定位，折行之后也是准的（旧版按比例估算，一折行就漂）
+  const top=(typeof mmLineOffset==='function')?mmLineOffset(g):-1;
+  source.scrollTop = top>=0 ? Math.max(0,top+16-6)
+                            : Math.max(0,(g/Math.max(1,parts.length))*(source.scrollHeight-source.clientHeight));
+  if(el) flash(el);
 }
 let _decoGen=0, _dTimer=null;
 function clearDeco(){ _decoGen++; if(_dTimer){clearTimeout(_dTimer);_dTimer=null;} }
@@ -682,18 +714,27 @@ const hlBtn=document.getElementById('hlBtn');
 const _hlSty=document.createElement('style');
 _hlSty.textContent=[
 '.srcwrap{position:relative;flex:0 0 var(--src,30%);min-width:70px;box-sizing:border-box;border-right:1px solid #9995;overflow:hidden}',
-'#source{position:absolute;left:0;top:0;width:100%;height:100%;box-sizing:border-box;border:0;border-right:0;padding:16px 18px;font:14px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei UI","Microsoft YaHei",monospace;white-space:pre;tab-size:8;outline:none;background:transparent;color:inherit;overflow:auto;z-index:1}',
-'.mdhl{position:absolute;left:0;top:0;margin:0;padding:16px 18px;border:0;box-sizing:border-box;overflow:hidden;font:14px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei UI","Microsoft YaHei",monospace;white-space:pre;tab-size:8;background:transparent;color:inherit;pointer-events:none;z-index:0}',
-'.mdhl code{display:block;margin:0;padding:0;font:inherit;white-space:pre;tab-size:8;background:none;color:inherit;border:0;border-radius:0}',
+'#source{position:absolute;left:0;top:0;width:100%;height:100%;box-sizing:border-box;border:0;border-right:0;padding:16px 18px 16px 66px;font:14px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei UI","Microsoft YaHei",monospace;white-space:pre;tab-size:8;outline:none;background:transparent;color:inherit;overflow:auto;z-index:1}',
+// 覆盖层的宽高交给 CSS（inset:0 + 100%），绝不用 JS 快照 px —— 快照会在滚动条出现前取到偏大的宽度，
+// 一开折行两侧断行就错位。右边距再加上 textarea 的滚动条宽度（--sbw），内容宽度才能真正相等。
+'.mdhl{position:absolute;inset:0;margin:0;padding:16px 18px 16px 66px;padding-right:calc(18px + var(--sbw,0px));border:0;box-sizing:border-box;overflow:hidden;font:14px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei UI","Microsoft YaHei",monospace;white-space:pre;tab-size:8;background:transparent;color:inherit;pointer-events:none;z-index:0}',
+'.mdhl code{display:block;margin:0;padding:0;font:inherit;white-space:pre;tab-size:8;background:none;color:inherit;border:0;border-radius:0;counter-reset:mmln 0}',
+// 逐行渲染：每行一个 .mml，行号走 CSS counter，插入/删除行时自动重编号，不用改任何属性
+'.mdhl .mml{position:relative;min-height:var(--mmlh,22.4px);min-height:1lh;white-space:pre}',
+'.mdhl .mml::before{counter-increment:mmln;content:counter(mmln);position:absolute;left:calc(-1 * var(--gutl,66px));box-sizing:border-box;width:var(--gutw,48px);text-align:right;padding-right:4px;border-right:1px solid rgba(127,127,127,.16);color:var(--gutfg,rgba(128,128,128,.78));font:inherit;line-height:inherit;pointer-events:none;user-select:none}',
+// 软换行：textarea 与覆盖层必须用完全相同的断行规则，否则文字会和光标错位
+'body.wrap #source{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}',
+'body.wrap .mdhl,body.wrap .mdhl code,body.wrap .mdhl .mml{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}',
 'body.src-max .srcwrap{flex:1 1 auto;border-right:0}',
 'body.prev-max .srcwrap{display:none}',
-'body:not(.srchl) .mdhl{display:none}',
+'body:not(.srchl) .mdhl{color:transparent}',
 'body.srchl #source{color:transparent;caret-color:#4a90e2}',
 'body.srchl #source::selection{background:rgba(74,144,226,.28);color:#24292f}',
 '@media (prefers-color-scheme:dark){body.srchl #source::selection{color:#e6edf3}}',
 'body.srchl #source::placeholder{color:rgba(128,128,128,.62)}',
-'body.srchl-cmp .mdhl{display:none}',
+'body.srchl-cmp .mdhl{visibility:hidden}',
 'body.srchl-cmp #source{color:inherit}',
+'@media (prefers-color-scheme:dark){.mdhl .mml::before{color:rgba(160,160,160,.7);border-right-color:rgba(200,200,200,.14)}}',
 '.tb.on{background:rgba(74,144,226,.18);color:#4a90e2}',
 '.mdhl .mm-hh,.mdhl .mm-f,.mdhl .mm-fm,.mdhl .mm-hr,.mdhl .mm-q,.mdhl .mm-t,.mdhl .mm-p{color:#8b949e}',
 '.mdhl .mm-h{color:#0550ae}',
@@ -719,8 +760,11 @@ _hlSty.textContent=[
 ].join('\n');
 document.head.appendChild(_hlSty);
 
-const MM_PAD=80, MM_SMALL=400, MM_DELAY=90;
-let MM_ON=false, MM_LH=22.4, MM_LINES=[], MM_ESC=[], MM_INFO=[], MM_CODE=new Map(), MM_WIN=[-1,-1], MM_TIMER=null, MM_RAFP=0, MM_SEG=null, MM_WINTXT=null, MM_UPTXT=null, MM_DNTXT=null;
+const MM_SMALL=400, MM_DELAY=90;
+// 逐行渲染：MM_DIVS[i] 与 MM_LINES[i] 一一对应，MM_PREV 用来做行级 diff。
+// 行号由 CSS counter 生成，行序变了自动重编号，不需要写任何属性。
+let MM_ON=true, MM_LH=22.4, MM_LINES=[], MM_PREV=[], MM_ESC=[], MM_INFO=[], MM_CODE=new Map(),
+    MM_DIVS=[], MM_GUTW=0, MM_SBW=-1, MM_TIMER=null, MM_RAFP=0;
 function srcLines(v){ return String(v).replace(/^\ufeff/,'').split(/\r\n|\r|\n/); }
 function mmEsc(s){ return (s.indexOf('&')>=0||s.indexOf('<')>=0||s.indexOf('>')>=0)?s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'):s; }
 const MM_INLINE=/(`+[^`]*`+)|(\*\*[^*]+\*\*|__[^_]+__)|(\*[^*]+\*|(?<![0-9A-Za-z_])_[^_\n]+_(?![0-9A-Za-z_]))|(!?\[[^\]\n]*\]\([^)\n]*\))|(\\[\[\]()]|\$\$[^$\n]*\$\$|\$[^$\n]*\$|\\[A-Za-z]+)/g;
@@ -790,6 +834,7 @@ function mmCodeBlock(b0,b1,lang){
 }
 function mmLineHtml(i){
   const it=MM_INFO[i], e=MM_ESC[i];
+  if(!it)return e===undefined?'':e;
   if(it.k==='code'){
     const arr=mmCodeBlock(it.b0,it.b1,it.lang), v=arr[i-it.b0-1];
     return v===undefined?e:v;
@@ -816,62 +861,96 @@ function mmLineH(){
     return (parseFloat(cs.fontSize)||14)*1.6;
   }catch(_){ return 22.4; }
 }
-function mmWin(){
-  const h=source.clientHeight||600, t=source.scrollTop||0;
-  let s=Math.floor(t/MM_LH)-MM_PAD; if(s<0)s=0;
-  let e=Math.ceil((t+h)/MM_LH)+MM_PAD;
-  return [s,e];
+function mmGutter(n){
+  // 行号列宽跟着位数走：99 行不用占 4 位的地方，10000 行也不会挤成一团。
+  const digits=Math.max(2, String(Math.max(1,n)).length);
+  const rw=Math.round(digits*8.6+14);
+  if(rw===MM_GUTW) return;
+  MM_GUTW=rw;
+  const pad=(rw+18)+'px';
+  mdhlCode.style.setProperty('--gutw', rw+'px');
+  mdhlCode.style.setProperty('--gutl', pad);
+  source.style.paddingLeft=pad;
+  mdhl.style.paddingLeft=pad;
+}
+function mmLineOffset(i){
+  // 第 i 行相对文本起点的纵向偏移，用于「跳到对应位置」时精确定位
+  const d=MM_DIVS[i]; if(!d) return 0;
+  return d.getBoundingClientRect().top - mdhlCode.getBoundingClientRect().top;
+}
+function mmSetLine(i){
+  const d=MM_DIVS[i]; if(!d) return;
+  const h=mmLineHtml(i);
+  if(d.__h!==h){ d.__h=h; d.innerHTML=h; }
+}
+function mmPatch(){
+  const lines=MM_LINES, n=lines.length, prev=MM_PREV, m=prev.length;
+  // 行级 diff：先比公共前缀、再比公共后缀，中间才是真正变了的部分。
+  // 于是「在中间敲一个字」只重写那 1 个节点，而不是把后面几千行全部重建 ——
+  // 大文档下这是输入跟不跟手的关键。
+  let p=0; while(p<n && p<m && lines[p]===prev[p]) p++;
+  let s=0; while(s<n-p && s<m-p && lines[n-1-s]===prev[m-1-s]) s++;
+  const midOld=m-p-s, midNew=n-p-s;
+  if(midOld===midNew){
+    for(let k=0;k<midNew;k++) mmSetLine(p+k);
+    MM_PREV=lines.slice();
+    return;
+  }
+  const box=mdhlCode, ref=MM_DIVS[p+midOld]||null;
+  for(let k=0;k<midOld;k++){ const d=MM_DIVS[p+k]; if(d&&d.parentNode===box) box.removeChild(d); }
+  if(midNew<=0){ MM_DIVS.splice(p,midOld); MM_PREV=lines.slice(); return; }
+
+  const fresh=[], hs=new Array(midNew);
+  for(let k=0;k<midNew;k++) hs[k]=mmLineHtml(p+k);
+
+  // 逐个建节点，但先攒进 fragment 再一次插进活 DOM：避免每个节点都触发一次布局。
+  // 不能用「拼一整串 HTML 再一次 innerHTML」——某行的高亮标签没闭合时，后面的 <div> 会被
+  // 解析成它的子节点，行数与节点数就对不上了。
+  const frag=document.createDocumentFragment();
+  for(let k=0;k<midNew;k++){
+    const d=document.createElement('div');
+    d.className='mml';
+    d.__h=hs[k];
+    d.innerHTML=hs[k];
+    fresh.push(d);
+    frag.appendChild(d);
+  }
+  box.insertBefore(frag,ref);
+  MM_DIVS.splice(p,midOld,...fresh);
+  MM_PREV=lines.slice();
 }
 function mmSync(){
   if(!mdhl||!mdhlCode)return;
-  const w=source.clientWidth, h=source.clientHeight;
-  if(w>0){ mdhl.style.width=w+'px'; mdhl.style.height=h+'px'; }
-  mdhl.scrollTop=source.scrollTop; mdhl.scrollLeft=source.scrollLeft;
-}
-function mmSeg(){
-  if(MM_SEG&&MM_SEG[0].parentNode===mdhlCode)return MM_SEG;
-  mdhlCode.textContent='';
-  const up=document.createElement('span'), win=document.createElement('span'), dn=document.createElement('span');
-  mdhlCode.appendChild(up); mdhlCode.appendChild(win); mdhlCode.appendChild(dn);
-  MM_SEG=[up,win,dn]; MM_WINTXT=null; MM_UPTXT=null; MM_DNTXT=null;
-  return MM_SEG;
-}
-function mmRender(force){
-  if(!MM_ON||!mdhlCode)return;
-  const n=MM_LINES.length;
-  if(!n){ MM_SEG=null; MM_WINTXT=null; MM_UPTXT=null; MM_DNTXT=null; mdhlCode.textContent=''; mmSync(); return; }
-  let s=0, e=n;
-  if(n>MM_SMALL){
-    const w=mmWin(); s=w[0]; e=w[1];
-    if(!force&&s>=MM_WIN[0]&&e<=MM_WIN[1])return;
+  // 宽高交给 CSS（inset:0），这里只管一件事：textarea 的竖滚动条会吃掉十几像素文本宽度，
+  // 覆盖层自己不出滚动条，必须在右内边距上补回来，否则折行位置整体错开。
+  // 按当次布局读，短文档没有滚动条时就不补，长文档出现滚动条时自动补上。
+  const sb=Math.max(0,source.offsetWidth-source.clientWidth);
+  if(sb!==MM_SBW){
+    MM_SBW=sb;
+    mdhl.style.setProperty('--sbw',sb+'px');
   }
-  const seg=mmSeg();
-  MM_WIN=[s,e];
-  const out=new Array(e-s);
-  for(let i=s;i<e;i++) out[i-s]=mmLineHtml(i);
-  const wtxt=out.join('\n');
-  if(wtxt!==MM_WINTXT){ seg[1].innerHTML=wtxt; MM_WINTXT=wtxt; }
-  const utxt=(s>0)?(MM_LINES.slice(0,s).join('\n')+'\n'):'';
-  if(utxt!==MM_UPTXT){ seg[0].textContent=utxt; MM_UPTXT=utxt; }
-  const dtxt=(e<n)?('\n'+MM_LINES.slice(e).join('\n')):'';
-  if(dtxt!==MM_DNTXT){ seg[2].textContent=dtxt; MM_DNTXT=dtxt; }
-  mmSync();
+  mdhl.scrollTop=source.scrollTop; mdhl.scrollLeft=source.scrollLeft;
 }
 function mmRefresh(){
   MM_LH=mmLineH();
-  MM_LINES=srcLines(source.value);
-  const n=MM_LINES.length;
+  const lines=srcLines(source.value);
+  const n=lines.length;
+  MM_LINES=lines;
   MM_ESC=new Array(n);
-  for(let i=0;i<n;i++) MM_ESC[i]=mmEsc(MM_LINES[i]);
-  MM_INFO=mmScan(MM_LINES);
   MM_CODE=new Map();
-  MM_WIN=[-1,-1];
-  mmRender(true);
+  MM_INFO=mmScan(lines);
+  for(let i=0;i<n;i++) MM_ESC[i]=mmEsc(lines[i]);
+  if(mdhlCode) mdhlCode.style.setProperty('--mmlh', MM_LH+'px');
+  mmGutter(n);
+  mmSync();      // 先把滚动条补偿算好，再建节点：否则第一帧会按偏大的宽度折行
+  mmPatch();
+  mmSync();      // 建完节点再同步一次滚动位置（内容变了，scrollTop 可能被夹住）
 }
+
 function mmSchedule(){
-  if(!MM_ON)return;
   if(MM_TIMER)clearTimeout(MM_TIMER);
-  if(MM_LINES.length<=MM_SMALL){ mmRefresh(); return; }   // 小文档输入即刻刷新，避免文字延迟出现
+  const n=MM_LINES.length;
+  if(n<=MM_SMALL){ mmRefresh(); return; }   // 小文档输入即刻刷新，避免文字延迟出现
   MM_TIMER=setTimeout(function(){ MM_TIMER=null; mmRefresh(); },MM_DELAY);
 }
 function mmSet(on){
@@ -879,24 +958,43 @@ function mmSet(on){
   body.classList.toggle('srchl',MM_ON);
   if(hlBtn){ hlBtn.classList.toggle('on',MM_ON); hlBtn.title=MM_ON?'源码高亮：开':'源码高亮：关'; }
   try{ localStorage.setItem('mdview.srchl',MM_ON?'1':'0'); }catch(_){}
-  if(MM_ON)mmRefresh(); else if(mdhlCode)mdhlCode.innerHTML='';
+}
+let wrapBtn=null;
+function mmWrap(on){
+  on=!!on;
+  body.classList.toggle('wrap',on);
+  source.setAttribute('wrap',on?'soft':'off');
+  if(wrapBtn){ wrapBtn.classList.toggle('on',on); wrapBtn.title=on?'自动换行：开':'自动换行：关'; }
+  try{ localStorage.setItem('mdview.wrap',on?'1':'0'); }catch(_){}
+  mmRefresh();          // 折行会改变每行高度，行号与覆盖层都要重算
 }
 if(mdhl&&mdhlCode&&hlBtn){
+  // 自动换行开关：放在高亮按钮左边
+  wrapBtn=document.createElement('button');
+  wrapBtn.type='button'; wrapBtn.className='tb'; wrapBtn.id='wrapBtn';
+  wrapBtn.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M3 12h13a3 3 0 0 1 0 6h-5"/><path d="M13 15l-2 3 2 3"/><path d="M3 18h4"/></svg>';
+  hlBtn.parentNode.insertBefore(wrapBtn,hlBtn);
+  wrapBtn.addEventListener('click',function(){ mmWrap(!body.classList.contains('wrap')); });
+
   hlBtn.addEventListener('click',function(){ mmSet(!MM_ON); });
   source.addEventListener('input',mmSchedule);
   source.addEventListener('scroll',function(){
-    if(!MM_ON||MM_RAFP)return;
-    MM_RAFP=requestAnimationFrame(function(){ MM_RAFP=0; mmSync(); mmRender(false); });
+    if(MM_RAFP)return;
+    // 滚动只需要同步位移，不再重渲染：整层都是真实行节点，交给浏览器滚就行
+    MM_RAFP=requestAnimationFrame(function(){ MM_RAFP=0; mmSync(); });
   });
   source.addEventListener('compositionstart',function(){ body.classList.add('srchl-cmp'); });
   source.addEventListener('compositionend',function(){ body.classList.remove('srchl-cmp'); mmSchedule(); });
-  window.addEventListener('resize',function(){ if(!MM_ON)return; mmRefresh(); });
-  if(window.ResizeObserver){ try{ new ResizeObserver(function(){ if(MM_ON)mmRefresh(); }).observe(source); }catch(_){} }
+  window.addEventListener('resize',function(){ mmRefresh(); });
+  if(window.ResizeObserver){ try{ new ResizeObserver(function(){ mmRefresh(); }).observe(source); }catch(_){} }
   let _on=true;
   try{ _on=localStorage.getItem('mdview.srchl')!=='0'; }catch(_){}
   mmSet(_on);
+  let _wr=true;
+  try{ _wr=localStorage.getItem('mdview.wrap')!=='0'; }catch(_){}
+  mmWrap(_wr);          // 顺带完成第一次渲染：行号、内容一次到位
   (function waitHljs(n){
-    if(window.hljs){ if(MM_ON)mmRefresh(); return; }
+    if(window.hljs){ mmRefresh(); return; }
     if(n<60)setTimeout(function(){ waitHljs(n+1); },120);
   })(0);
 }
@@ -922,7 +1020,8 @@ let PDFPT=8;
     PDFPT=parseFloat(sel.value)||8;
     try{ localStorage.setItem('mdview.pdfpt',String(PDFPT)); }catch(_){}
     toast('字号 '+PDFPT+'pt');
-    if(body.classList.contains('show-pdf')){ pdfRel=null; exportPdf(); }
+    pdfRel=null;                 // 字号变了，旧 PDF 一律作废，否则点导出还是老样子
+    if(body.classList.contains('show-pdf')){ exportPdf(); }
   });
 })();
 
@@ -958,7 +1057,7 @@ let PDFPT=8;
 
   exportPdf=async function(){
     if(busy)return;
-    clearTimeout(sT); clearTimeout(rT);
+    clearTimeout(rT);
     try{ await saveNow(); }catch(_){}
     busy=true; pct=0;
     paint('准备…',0); pg.classList.add('on');
@@ -994,10 +1093,148 @@ let PDFPT=8;
     }
   };
 })();
+
+// ===================== 自动保存 / 断线自保 =====================
+// 写盘频率要够低，不能和打字抢主线程；同时又要保证「真的丢不了」。
+//   · 停手 2.5 秒后才落盘（打字过程中一次都不写）
+//   · 连续不停地输入，最多 20 秒兜一次底
+//   · Ctrl+S / 导出 PDF / 切到后台 / 窗口失焦 / 关页面 —— 立即落盘
+//   · 输入法组合中（拼音未上屏）不写，等 compositionend
+const _AS_IDLE = 2500, _AS_MAX = 20000;
+let _asTimer = null, _asBusy = false, _asFirst = 0, _composing = false;
+
+function _postSave(text, bye){
+  return fetch('/save', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({path:REL, text:text, token:TOK, bye:!!bye})})
+    .then(function(r){ return !!r.ok; })
+    .catch(function(){ return false; });
+}
+
+async function flushSave(){
+  if(_asTimer){ clearTimeout(_asTimer); _asTimer = null; }
+  _asFirst = 0;
+  if(_editSeq === _savedSeq){ _setDirty(false); _clearOffline(); return true; }
+  if(_asBusy) return false;
+  if(_composing) return false;           // 拼音还没上屏，等 compositionend 再写，免得打断输入
+  const seq = _editSeq, snapshot = source.value;
+  _asBusy = true;
+  let ok = false;
+  try{
+    ok = await _postSave(snapshot, false);
+    if(!ok){ await new Promise(function(z){ setTimeout(z, 250); }); ok = await _postSave(snapshot, false); }
+    if(ok){
+      if(seq > _savedSeq) _savedSeq = seq;
+      _setDirty(_editSeq !== _savedSeq);   // 保存期间又打字了，就还是未保存
+      _clearOffline();
+    }else{
+      _setDirty(true);
+      _showOffline();                      // 断开时不在这里疯狂重试，交给心跳恢复后再补
+    }
+  }finally{
+    _asBusy = false;
+    // 保存期间又敲了字才需要追赶；写失败就等心跳恢复，别每两秒撞一次空
+    if(ok && _editSeq !== _savedSeq) scheduleSave();
+  }
+  return ok;
+}
+
+function scheduleSave(){
+  if(_editSeq === _savedSeq) return;
+  if(!_asFirst) _asFirst = Date.now();
+  if(Date.now() - _asFirst >= _AS_MAX){ flushSave(); return; }
+  if(_asTimer) clearTimeout(_asTimer);
+  _asTimer = setTimeout(flushSave, _AS_IDLE);
+}
+
+async function manualSave(){             // Ctrl+S：写盘并给一次明确反馈
+  // 正好有一次保存在飞的时候别直接报「失败」，等它落地再判
+  for(let i=0; i<20 && _asBusy; i++) await new Promise(function(z){ setTimeout(z, 50); });
+  const ok = await flushSave();
+  showSaved(ok ? '已保存' : '保存失败', !ok);
+}
+
+saveNow = flushSave;                     // 导出 PDF 前先落盘
+source.addEventListener('compositionstart', function(){ _composing = true; });
+source.addEventListener('compositionend', function(){ _composing = false; scheduleSave(); });
+
+let _offBar = null, _offTxt = null, _pingFails = 0;
+function _ensureOffBar(){
+  if(_offBar) return;
+  const st = document.createElement('style');
+  st.textContent = '.wkoff{position:fixed;left:0;right:0;top:44px;z-index:80;display:none;'
+    + 'align-items:center;gap:12px;padding:9px 14px;background:#c0392b;color:#fff;'
+    + 'font:13px/1.4 ui-sans-serif,system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.3)}'
+    + '.wkoff.on{display:flex}'
+    + '.wkoff span{flex:1 1 auto}'
+    + '.wkoff button{appearance:none;border:0;border-radius:6px;padding:5px 11px;cursor:pointer;'
+    + 'background:rgba(255,255,255,.22);color:#fff;font:12px/1.4 inherit;flex:none}'
+    + '.wkoff button:hover{background:rgba(255,255,255,.36)}';
+  document.head.appendChild(st);
+  _offBar = document.createElement('div');
+  _offBar.className = 'wkoff';
+  _offTxt = document.createElement('span');
+  const dl = document.createElement('button');
+  dl.type = 'button';
+  dl.textContent = '下载当前内容';
+  dl.addEventListener('click', function(){
+    const parts = String(ABS).split(/[\\\/]/);
+    const name = parts[parts.length - 1] || 'untitled.md';
+    const blob = new Blob([source.value], {type:'text/markdown;charset=utf-8'});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); }, 4000);
+  });
+  _offBar.appendChild(_offTxt);
+  _offBar.appendChild(dl);
+  document.body.appendChild(_offBar);
+}
+function _showOffline(){
+  _ensureOffBar();
+  _offTxt.textContent = '⚠ 与本地编辑服务的连接已断开，改动没有写进磁盘。先点右侧存一份副本，再重新打开这个 .md';
+  _offBar.classList.add('on');
+}
+function _clearOffline(){ if(_offBar) _offBar.classList.remove('on'); }
+
+// 心跳兼健康检查：连不上就把话说明白，别让用户以为已经保存了。
+// 注意这里不能在每次心跳都调用 scheduleSave —— 那会把「停手 2.5 秒落盘」的定时器
+// 每 3 秒往后推一次，变成永远不落盘。只在「刚恢复连接」时补写一次。
+window.__wkPing = async function(){
+  try{
+    const r = await fetch('/ping', {cache:'no-store'});
+    if(!r.ok) throw new Error('ping');
+    const back = _pingFails >= 2;
+    _pingFails = 0;
+    _clearOffline();
+    if(back && _editSeq !== _savedSeq) flushSave();
+  }catch(_){
+    _pingFails++;
+    if(_pingFails >= 2) _showOffline();
+  }
+};
+
+// 离开页面：有未保存内容就「保存并退出」一次搞定，避免两个请求抢先后
+window.__wkLeave = function(e){
+  if(e && e.persisted) return;          // 进 bfcache 时不能关服务，否则回来就废了
+  clearTimeout(_asTimer); _asTimer = null;
+  if(_editSeq !== _savedSeq && navigator.sendBeacon){
+    const body = JSON.stringify({path:REL, text:source.value, token:TOK, bye:true});
+    navigator.sendBeacon('/save', new Blob([body], {type:'application/json'}));
+  }else{
+    navigator.sendBeacon('/bye');
+  }
+};
+
+// 切到后台 / 窗口失焦先落盘（不打断输入：这时候本来也没在打字）
+document.addEventListener('visibilitychange', function(){
+  if(document.hidden && _editSeq !== _savedSeq) flushSave();
+});
+window.addEventListener('blur', function(){ if(_editSeq !== _savedSeq) flushSave(); });
 '''
 
 
-EDITOR_TEMPLATE ='<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n<title>编辑 · __TITLE__</title>\n<style>__CSS__</style>\n<style>\nbody.editor{height:100%;overflow:hidden;}\n.toolbar{height:44px;display:flex;align-items:center;gap:6px;padding:0 8px;border-bottom:1px solid #9995;user-select:none;}\n.tb{appearance:none;background:transparent;border:0;color:inherit;cursor:pointer;padding:6px;border-radius:7px;line-height:0;display:inline-flex;align-items:center;gap:6px;transition:background .16s ease,color .16s ease,transform .1s ease;}\n.tb:hover{background:rgba(127,127,127,.16);}\n.tb:active{transform:scale(.9);}\n.tb svg{width:18px;height:18px;display:block;pointer-events:none;}\n.vsep{width:1px;height:20px;background:#9995;margin:0 4px;}\n.spacer{flex:1;}\n.path{font:12px/1.4 Consolas,"Cascadia Code",ui-monospace,monospace;opacity:.9;cursor:copy;padding:5px 8px;border-radius:7px;max-width:58vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:background .16s ease,color .16s ease;}\n.path:hover{background:rgba(127,127,127,.14);}\n.path.copied{background:#4a90e2;color:#fff;}\n.grid{display:flex;height:calc(100vh - 44px);}\n#source{flex:0 0 var(--src,30%);min-width:70px;resize:none;box-sizing:border-box;border:0;border-right:1px solid #9995;padding:16px 18px;font:14px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei UI","Microsoft YaHei",monospace;outline:none;background:transparent;color:inherit;white-space:pre;overflow:auto;}\n.splitter{flex:0 0 7px;cursor:col-resize;position:relative;}\n.splitter::after{content:\'\';position:absolute;top:0;bottom:0;left:2px;right:2px;border-radius:3px;background:#9993;transition:background .15s;}\n.splitter:hover::after,.splitter.active::after{background:#4a90e2;}\n.preview{flex:1 1 auto;min-width:0;overflow:auto;padding:16px 24px 70px;}\nbody.src-max #source{flex:1 1 auto;border-right:0;}\nbody.src-max .splitter,body.src-max .preview{display:none;}\nbody.prev-max #source{display:none;}\nbody.prev-max .splitter{display:none;}\nbody.prev-max .preview{flex:1 1 auto;}\n#backBtn{display:none;}\nbody.src-max #backBtn,body.prev-max #backBtn,body.show-pdf #backBtn{display:inline-flex;}\nbody.show-pdf #srcBtn,body.show-pdf #prevBtn{display:none;}\n#pdfFrame{width:100%;height:calc(100vh - 44px);border:0;display:none;background:#fff;}\nbody.show-pdf .grid{display:none;}\nbody.show-pdf #pdfFrame{display:block;}\n.toast{position:fixed;right:16px;bottom:14px;padding:8px 14px;border-radius:8px;background:#202020;color:#fff;font-size:13px;opacity:0;transform:translateY(6px);transition:opacity .18s ease,transform .18s ease;pointer-events:none;z-index:60;max-width:70vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}\n.toast.on{opacity:.95;transform:none;}\n</style>\n__HIGHLIGHT____MATHJAX__</head>\n<body class="editor">\n<div class="toolbar">\n<button id="backBtn" class="tb" type="button" title="返回"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg></button>\n<button id="srcBtn" class="tb" type="button" title="编辑全屏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="5" y="6" width="6.5" height="12" rx="1" fill="currentColor" stroke="none"/><path d="M14.5 9.5 17.5 12l-3 2.5"/></svg></button>\n<button id="prevBtn" class="tb" type="button" title="预览全屏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="12.5" y="6" width="6.5" height="12" rx="1" fill="currentColor" stroke="none"/><path d="M9.5 9.5 6.5 12l3 2.5"/></svg></button>\n<select id="fsSel" class="fssel" title="PDF 字号"><option value="11">11pt</option><option value="10">10pt</option><option value="9">9pt</option><option value="8">8pt</option><option value="7">7pt</option><option value="6">6pt</option></select>\n<button id="printBtn" class="tb" type="button" title="导出 PDF · Ctrl+P"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="7"/></svg></button>\n<button id="hlBtn" class="tb" type="button" title="源码高亮"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 3.5 20.5 8.5 9 20H4v-5z"/><path d="M3 21h18"/></svg></button>\n<span class="vsep"></span><span class="spacer"></span>\n<span class="path" id="path" title="路径">__ABS_TEXT__</span>\n<button id="copyBtn" class="tb" type="button" title="复制路径"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>\n<span id="toast" class="toast"></span>\n</div>\n<div class="grid">\n<div class="srcwrap" id="srcwrap"><pre class="mdhl" id="mdhl" aria-hidden="true"><code></code></pre><textarea id="source" spellcheck="false" wrap="off" placeholder="Markdown…"></textarea></div>\n<div class="splitter" id="splitter" title="拖动调整比例"></div>\n<article class="preview" id="preview"></article>\n</div>\n<iframe id="pdfFrame" title="PDF"></iframe>\n<script>\nconst REL=__REL__; const TOK=__TOK__; const SRC=__SRC__; const ABS=__ABS_JS__;\nconst body=document.body;\nconst grid=document.querySelector(\'.grid\');\nconst source=document.getElementById(\'source\');\nconst preview=document.getElementById(\'preview\');\nconst splitter=document.getElementById(\'splitter\');\nconst pathEl=document.getElementById(\'path\');\nconst backBtn=document.getElementById(\'backBtn\');\nconst srcBtn=document.getElementById(\'srcBtn\');\nconst prevBtn=document.getElementById(\'prevBtn\');\nconst printBtn=document.getElementById(\'printBtn\');\nconst pdfFrame=document.getElementById(\'pdfFrame\');\nconst toastEl=document.getElementById(\'toast\');\nconst copyBtn=document.getElementById(\'copyBtn\');\nsource.value=SRC;\n\nlet rT=null, sT=null;\nlet _pendingDeco=[], _decoExact=false, _decoSeq=0, _needHeal=false, _decoTyping=false;\nfunction needsDeco(){const t=source.value;return /\\$|\\\\\\(|\\\\\\[|\\$\\$/.test(t)||/```/.test(t);}\nasync function renderPreview(force){\n  const seq=++_decoSeq;\n  let have=[];\n  if(!force){for(let i=0;i<preview.children.length;i++){const k=preview.children[i].getAttribute(\'data-k\');if(k)have.push(k);}}\n  let d=null;\n  try{\n    const r=await fetch(\'/render\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:JSON.stringify({text:source.value,path:REL,have:have})});\n    d=await r.json();\n  }catch(_){ return; }\n  if(seq!==_decoSeq) return;\n  _decoGen++;\n  while(_decoTyping){ await new Promise(function(r){ setTimeout(r,10); }); }\n  if(d&&d.keys){ const made=_applyBlocks(d); for(let i=0;i<made.length;i++)_pendingDeco.push(made[i]); _decoExact=true; }\n  else return;\n  if(_needHeal){ _needHeal=false; preview.innerHTML=\'\'; return renderPreview(true); }\n  if(!_pendingDeco.length) _decoExact=false;\n  if(_pendingDeco.length) scheduleDecorate();\n  else if(needsDeco()) scheduleDecorate();\n  else clearDeco();\n}\nfunction _applyBlocks(d){\n  const keys=d.keys, blocks=d.blocks||{}, old=preview.children, n=old.length, m=keys.length;\n  let p=0;\n  while(p<n&&p<m&&old[p].getAttribute(\'data-k\')===keys[p])p++;\n  let s=0;\n  while(s<n-p&&s<m-p&&old[n-1-s].getAttribute(\'data-k\')===keys[m-1-s])s++;\n  const pool=new Map();\n  for(let i=p;i<n-s;i++){\n    const k=old[i].getAttribute(\'data-k\');\n    let a=pool.get(k); if(!a){a=[];pool.set(k,a);}\n    a.push(old[i]);\n  }\n  const made=[], tpl=document.createElement(\'div\');\n  let ref=preview.children[p]||null;\n  for(let j=p;j<m-s;j++){\n    const k=keys[j];\n    let node=null, a=pool.get(k);\n    if(a&&a.length)node=a.pop();\n    if(!node){\n      tpl.innerHTML=blocks[k]||\'\';\n      node=tpl.firstElementChild;\n      if(!node){node=document.createElement(\'div\');node.className=\'blk\';node.setAttribute(\'data-k\',k);_needHeal=true;}\n      made.push(node);\n    }\n    preview.insertBefore(node,ref);\n    ref=node.nextSibling;\n  }\n  pool.forEach(function(a){for(let i=0;i<a.length;i++){if(a[i].parentNode===preview)preview.removeChild(a[i]);}});\n  return made;\n}\nasync function saveNow(){\n  sT=null;\n  try{ await fetch(\'/save\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:JSON.stringify({path:REL,text:source.value,token:TOK})}); }catch(_){}\n}\nfunction onInput(){\n  if(rT)clearTimeout(rT); rT=setTimeout(renderPreview,90);\n}\nsource.addEventListener(\'input\',onInput);\ndocument.addEventListener(\'keydown\',function(e){\n  var m=(e.ctrlKey||e.metaKey);\n  if(m&&!e.altKey&&e.key===\'s\'){e.preventDefault(); manualSave();}\n  else if(m&&!e.altKey&&e.key===\'p\'){e.preventDefault(); togglePdf();}\n  else if(m&&e.altKey&&e.key===\'ArrowLeft\'){e.preventDefault(); jumpTo("src");}\n  else if(m&&e.altKey&&e.key===\'ArrowRight\'){e.preventDefault(); jumpTo("prev");}\n});\n\nlet dragging=false;\nsplitter.addEventListener(\'pointerdown\',function(e){dragging=true;splitter.classList.add(\'active\');try{splitter.setPointerCapture(e.pointerId);}catch(_){} e.preventDefault();});\nsplitter.addEventListener(\'pointermove\',function(e){\n  if(!dragging)return; const r=grid.getBoundingClientRect(); if(r.width<=0)return;\n  let pct=((e.clientX-r.left)/r.width)*100; pct=Math.min(90,Math.max(10,pct));\n  grid.style.setProperty(\'--src\',pct+\'%\');\n});\nfunction endDrag(){dragging=false;splitter.classList.remove(\'active\');}\nsplitter.addEventListener(\'pointerup\',endDrag);\nsplitter.addEventListener(\'pointercancel\',endDrag);\n\nfunction updateTitles(){\n  srcBtn.title=body.classList.contains(\'src-max\')?\'还原\':\'编辑全屏\';\n  prevBtn.title=body.classList.contains(\'prev-max\')?\'还原\':\'预览全屏\';\n}\nfunction clearView(){ body.classList.remove(\'src-max\',\'prev-max\',\'show-pdf\'); updateTitles(); }\nfunction toggleSrc(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} const on=!body.classList.contains(\'src-max\'); clearView(); if(on)body.classList.add(\'src-max\'); updateTitles(); }\nfunction togglePrev(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} const on=!body.classList.contains(\'prev-max\'); clearView(); if(on)body.classList.add(\'prev-max\'); updateTitles(); }\nsrcBtn.addEventListener(\'click\',toggleSrc);\nprevBtn.addEventListener(\'click\',togglePrev);\nbackBtn.addEventListener(\'click\',function(){ if(body.classList.contains(\'show-pdf\')){leavePdf();} else clearView(); });\n\nlet histPushed=false, pdfRel=null, exportPdf=null;\nasync function showPdf(relPdf){\n  clearView(); body.classList.add(\'show-pdf\');\n  pdfFrame.src=\'/file?path=\'+encodeURIComponent(relPdf)+\'#toolbar=1&navpanes=0&view=FitH\';\n  if(!histPushed){try{history.pushState({v:\'pdf\'},\'\');}catch(_){} histPushed=true;}\n  toast(relPdf.split(\'/\').pop());\n}\nfunction backToMd(){ body.classList.remove(\'show-pdf\'); histPushed=false; }\nfunction leavePdf(){ if(histPushed){ try{history.back();}catch(_){ backToMd(); } } else backToMd(); }\nwindow.addEventListener(\'popstate\',function(){ if(body.classList.contains(\'show-pdf\')) backToMd(); });\nasync function togglePdf(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} if(pdfRel){showPdf(pdfRel);} else await exportPdf(); }\nprintBtn.addEventListener(\'click\',togglePdf);\n\nlet copyTimer=null;\nasync function copyPath(){\n  try{ await navigator.clipboard.writeText(ABS); }\n  catch(_){ const ta=document.createElement(\'textarea\'); ta.value=ABS; document.body.appendChild(ta); ta.select(); try{document.execCommand(\'copy\');}catch(__){} ta.remove(); }\n  pathEl.textContent=\'已复制 ✓\'; pathEl.classList.add(\'copied\');\n  clearTimeout(copyTimer); copyTimer=setTimeout(function(){ pathEl.textContent=ABS; pathEl.classList.remove(\'copied\'); },1500);\n}\npathEl.addEventListener(\'click\',copyPath);\ncopyBtn.addEventListener(\'click\',copyPath);\n\nlet toastTimer=null;\nfunction toast(msg){ toastEl.textContent=msg; toastEl.classList.add(\'on\'); clearTimeout(toastTimer); toastTimer=setTimeout(function(){toastEl.classList.remove(\'on\');},1800); }\n\nsetInterval(function(){fetch(\'/ping\').catch(function(){});},1500);\ndocument.addEventListener(\'visibilitychange\',function(){ if(!document.hidden) fetch(\'/ping\').catch(function(){}); });\nwindow.addEventListener(\'pagehide\',function(){ navigator.sendBeacon(\'/bye\'); });\n\nupdateTitles(); clearView(); renderPreview();__EXTRA__\n</script></body></html>\n'
+EDITOR_TEMPLATE ='<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n<title>编辑 · __TITLE__</title>\n<style>__CSS__</style>\n<style>\nbody.editor{height:100%;overflow:hidden;}\n.toolbar{height:44px;display:flex;align-items:center;gap:6px;padding:0 8px;border-bottom:1px solid #9995;user-select:none;}\n.tb{appearance:none;background:transparent;border:0;color:inherit;cursor:pointer;padding:6px;border-radius:7px;line-height:0;display:inline-flex;align-items:center;gap:6px;transition:background .16s ease,color .16s ease,transform .1s ease;}\n.tb:hover{background:rgba(127,127,127,.16);}\n.tb:active{transform:scale(.9);}\n.tb svg{width:18px;height:18px;display:block;pointer-events:none;}\n.vsep{width:1px;height:20px;background:#9995;margin:0 4px;}\n.spacer{flex:1;}\n.path{font:12px/1.4 Consolas,"Cascadia Code",ui-monospace,monospace;opacity:.9;cursor:copy;padding:5px 8px;border-radius:7px;max-width:58vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:background .16s ease,color .16s ease;}\n.path:hover{background:rgba(127,127,127,.14);}\n.path.copied{background:#4a90e2;color:#fff;}\n.grid{display:flex;height:calc(100vh - 44px);}\n#source{flex:0 0 var(--src,30%);min-width:70px;resize:none;box-sizing:border-box;border:0;border-right:1px solid #9995;padding:16px 18px;font:14px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei UI","Microsoft YaHei",monospace;outline:none;background:transparent;color:inherit;white-space:pre;overflow:auto;}\n.splitter{flex:0 0 7px;cursor:col-resize;position:relative;}\n.splitter::after{content:\'\';position:absolute;top:0;bottom:0;left:2px;right:2px;border-radius:3px;background:#9993;transition:background .15s;}\n.splitter:hover::after,.splitter.active::after{background:#4a90e2;}\n.preview{flex:1 1 auto;min-width:0;overflow:auto;padding:16px 24px 70px;}\nbody.src-max .splitter,body.src-max .preview{display:none;}\nbody.prev-max .splitter{display:none;}\nbody.prev-max .preview{flex:1 1 auto;}\n#backBtn{display:none;}\nbody.src-max #backBtn,body.prev-max #backBtn,body.show-pdf #backBtn{display:inline-flex;}\nbody.show-pdf #srcBtn,body.show-pdf #prevBtn{display:none;}\n#pdfFrame{width:100%;height:calc(100vh - 44px);border:0;display:none;background:#fff;}\nbody.show-pdf .grid{display:none;}\nbody.show-pdf #pdfFrame{display:block;}\n.toast{position:fixed;right:16px;bottom:14px;padding:8px 14px;border-radius:8px;background:#202020;color:#fff;font-size:13px;opacity:0;transform:translateY(6px);transition:opacity .18s ease,transform .18s ease;pointer-events:none;z-index:60;max-width:70vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}\n.toast.on{opacity:.95;transform:none;}\n</style>\n__HIGHLIGHT____MATHJAX__</head>\n<body class="editor">\n<div class="toolbar">\n<button id="backBtn" class="tb" type="button" title="返回"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg></button>\n<button id="srcBtn" class="tb" type="button" title="编辑全屏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="5" y="6" width="6.5" height="12" rx="1" fill="currentColor" stroke="none"/><path d="M14.5 9.5 17.5 12l-3 2.5"/></svg></button>\n<button id="prevBtn" class="tb" type="button" title="预览全屏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="12.5" y="6" width="6.5" height="12" rx="1" fill="currentColor" stroke="none"/><path d="M9.5 9.5 6.5 12l3 2.5"/></svg></button>\n<select id="fsSel" class="fssel" title="PDF 字号"><option value="11">11pt</option><option value="10">10pt</option><option value="9">9pt</option><option value="8">8pt</option><option value="7">7pt</option><option value="6">6pt</option></select>\n<button id="printBtn" class="tb" type="button" title="导出 PDF · Ctrl+P"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="7"/></svg></button>\n<button id="hlBtn" class="tb" type="button" title="源码高亮"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 3.5 20.5 8.5 9 20H4v-5z"/><path d="M3 21h18"/></svg></button>\n<span class="vsep"></span><span class="spacer"></span>\n<span class="path" id="path" title="路径">__ABS_TEXT__</span>\n<button id="copyBtn" class="tb" type="button" title="复制路径"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>\n<span id="toast" class="toast"></span>\n</div>\n<div class="grid">\n<div class="srcwrap" id="srcwrap"><pre class="mdhl" id="mdhl" aria-hidden="true"><code></code></pre><textarea id="source" spellcheck="false" wrap="off" placeholder="Markdown…"></textarea></div>\n<div class="splitter" id="splitter" title="拖动调整比例"></div>\n<article class="preview" id="preview"></article>\n</div>\n<iframe id="pdfFrame" title="PDF"></iframe>\n<script>\nconst REL=__REL__; const TOK=__TOK__; const SRC=__SRC__; const ABS=__ABS_JS__;\nconst body=document.body;\nconst grid=document.querySelector(\'.grid\');\nconst source=document.getElementById(\'source\');\nconst preview=document.getElementById(\'preview\');\nconst splitter=document.getElementById(\'splitter\');\nconst pathEl=document.getElementById(\'path\');\nconst backBtn=document.getElementById(\'backBtn\');\nconst srcBtn=document.getElementById(\'srcBtn\');\nconst prevBtn=document.getElementById(\'prevBtn\');\nconst printBtn=document.getElementById(\'printBtn\');\nconst pdfFrame=document.getElementById(\'pdfFrame\');\nconst toastEl=document.getElementById(\'toast\');\nconst copyBtn=document.getElementById(\'copyBtn\');\nsource.value=SRC;\n\nlet rT=null, saveNow=null;\nlet _pendingDeco=[], _decoExact=false, _decoSeq=0, _needHeal=false, _decoTyping=false;\nfunction needsDeco(){const t=source.value;return /\\$|\\\\\\(|\\\\\\[|\\$\\$/.test(t)||/```/.test(t);}\nasync function renderPreview(force){\n  const seq=++_decoSeq;\n  let have=[];\n  if(!force){for(let i=0;i<preview.children.length;i++){const k=preview.children[i].getAttribute(\'data-k\');if(k)have.push(k);}}\n  let d=null;\n  try{\n    const r=await fetch(\'/render\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:JSON.stringify({text:source.value,path:REL,have:have})});\n    d=await r.json();\n  }catch(_){ return; }\n  if(seq!==_decoSeq) return;\n  _decoGen++;\n  while(_decoTyping){ await new Promise(function(r){ setTimeout(r,10); }); }\n  if(d&&d.keys){ const made=_applyBlocks(d); for(let i=0;i<made.length;i++)_pendingDeco.push(made[i]); _decoExact=true; }\n  else return;\n  if(_needHeal){ _needHeal=false; preview.innerHTML=\'\'; return renderPreview(true); }\n  if(!_pendingDeco.length) _decoExact=false;\n  if(_pendingDeco.length) scheduleDecorate();\n  else if(needsDeco()) scheduleDecorate();\n  else clearDeco();\n}\nfunction _applyBlocks(d){\n  const keys=d.keys, blocks=d.blocks||{}, old=preview.children, n=old.length, m=keys.length;\n  let p=0;\n  while(p<n&&p<m&&old[p].getAttribute(\'data-k\')===keys[p])p++;\n  let s=0;\n  while(s<n-p&&s<m-p&&old[n-1-s].getAttribute(\'data-k\')===keys[m-1-s])s++;\n  const pool=new Map();\n  for(let i=p;i<n-s;i++){\n    const k=old[i].getAttribute(\'data-k\');\n    let a=pool.get(k); if(!a){a=[];pool.set(k,a);}\n    a.push(old[i]);\n  }\n  const made=[], tpl=document.createElement(\'div\');\n  let ref=preview.children[p]||null;\n  for(let j=p;j<m-s;j++){\n    const k=keys[j];\n    let node=null, a=pool.get(k);\n    if(a&&a.length)node=a.pop();\n    if(!node){\n      tpl.innerHTML=blocks[k]||\'\';\n      node=tpl.firstElementChild;\n      if(!node){node=document.createElement(\'div\');node.className=\'blk\';node.setAttribute(\'data-k\',k);_needHeal=true;}\n      made.push(node);\n    }\n    preview.insertBefore(node,ref);\n    ref=node.nextSibling;\n  }\n  pool.forEach(function(a){for(let i=0;i<a.length;i++){if(a[i].parentNode===preview)preview.removeChild(a[i]);}});\n  return made;\n}\nfunction onInput(){\n  if(rT)clearTimeout(rT); rT=setTimeout(renderPreview,90);\n}\nsource.addEventListener(\'input\',onInput);\ndocument.addEventListener(\'keydown\',function(e){\n  var m=(e.ctrlKey||e.metaKey);\n  if(m&&!e.altKey&&e.key===\'s\'){e.preventDefault(); manualSave();}\n  else if(m&&!e.altKey&&e.key===\'p\'){e.preventDefault(); togglePdf();}\n  else if(m&&e.altKey&&e.key===\'ArrowLeft\'){e.preventDefault(); jumpTo("src");}\n  else if(m&&e.altKey&&e.key===\'ArrowRight\'){e.preventDefault(); jumpTo("prev");}\n});\n\nlet dragging=false;\nsplitter.addEventListener(\'pointerdown\',function(e){dragging=true;splitter.classList.add(\'active\');try{splitter.setPointerCapture(e.pointerId);}catch(_){} e.preventDefault();});\nsplitter.addEventListener(\'pointermove\',function(e){\n  if(!dragging)return; const r=grid.getBoundingClientRect(); if(r.width<=0)return;\n  let pct=((e.clientX-r.left)/r.width)*100; pct=Math.min(90,Math.max(10,pct));\n  grid.style.setProperty(\'--src\',pct+\'%\');\n});\nfunction endDrag(){dragging=false;splitter.classList.remove(\'active\');}\nsplitter.addEventListener(\'pointerup\',endDrag);\nsplitter.addEventListener(\'pointercancel\',endDrag);\n\nfunction updateTitles(){\n  srcBtn.title=body.classList.contains(\'src-max\')?\'还原\':\'编辑全屏\';\n  prevBtn.title=body.classList.contains(\'prev-max\')?\'还原\':\'预览全屏\';\n}\nfunction clearView(){ body.classList.remove(\'src-max\',\'prev-max\',\'show-pdf\'); updateTitles(); }\nfunction toggleSrc(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} const on=!body.classList.contains(\'src-max\'); clearView(); if(on)body.classList.add(\'src-max\'); updateTitles(); }\nfunction togglePrev(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} const on=!body.classList.contains(\'prev-max\'); clearView(); if(on)body.classList.add(\'prev-max\'); updateTitles(); }\nsrcBtn.addEventListener(\'click\',toggleSrc);\nprevBtn.addEventListener(\'click\',togglePrev);\nbackBtn.addEventListener(\'click\',function(){ if(body.classList.contains(\'show-pdf\')){leavePdf();} else clearView(); });\n\nlet histPushed=false, pdfRel=null, exportPdf=null;\nasync function showPdf(relPdf){\n  clearView(); body.classList.add(\'show-pdf\');\n  pdfFrame.src=\'/file?path=\'+encodeURIComponent(relPdf)+\'#toolbar=1&navpanes=0&view=FitH\';\n  if(!histPushed){try{history.pushState({v:\'pdf\'},\'\');}catch(_){} histPushed=true;}\n  toast(relPdf.split(\'/\').pop());\n}\nfunction backToMd(){ body.classList.remove(\'show-pdf\'); histPushed=false; }\nfunction leavePdf(){ if(histPushed){ try{history.back();}catch(_){ backToMd(); } } else backToMd(); }\nwindow.addEventListener(\'popstate\',function(){ if(body.classList.contains(\'show-pdf\')) backToMd(); });\nasync function togglePdf(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} if(pdfRel){showPdf(pdfRel);} else await exportPdf(); }\nprintBtn.addEventListener(\'click\',togglePdf);\n\nlet copyTimer=null;\nasync function copyPath(){\n  try{ await navigator.clipboard.writeText(ABS); }\n  catch(_){ const ta=document.createElement(\'textarea\'); ta.value=ABS; document.body.appendChild(ta); ta.select(); try{document.execCommand(\'copy\');}catch(__){} ta.remove(); }\n  pathEl.textContent=\'已复制 ✓\'; pathEl.classList.add(\'copied\');\n  clearTimeout(copyTimer); copyTimer=setTimeout(function(){ pathEl.textContent=ABS; pathEl.classList.remove(\'copied\'); },1500);\n}\npathEl.addEventListener(\'click\',copyPath);\ncopyBtn.addEventListener(\'click\',copyPath);\n\nlet toastTimer=null;\nfunction toast(msg){ toastEl.textContent=msg; toastEl.classList.add(\'on\'); clearTimeout(toastTimer); toastTimer=setTimeout(function(){toastEl.classList.remove(\'on\');},1800); }\n\nsetInterval(function(){ if(window.__wkPing){ window.__wkPing(); } else { fetch(\'/ping\').catch(function(){}); } },3000);\ndocument.addEventListener(\'visibilitychange\',function(){ if(!document.hidden) fetch(\'/ping\').catch(function(){}); });\nwindow.addEventListener(\'pagehide\',function(e){ if(window.__wkLeave){ window.__wkLeave(e); } else { navigator.sendBeacon(\'/bye\'); } });\n\nupdateTitles(); clearView(); renderPreview();__EXTRA__\n</script></body></html>\n'
 
 VIEW_TEMPLATE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1014,8 +1251,8 @@ const REL=__REL__; const SRC=__SRC__;
   if(window.hljs)c.querySelectorAll('pre code').forEach(e=>hljs.highlightElement(e));
   if(window.MathJax&&MathJax.typesetPromise)MathJax.typesetPromise([c]).catch(()=>{});
 })();
-setInterval(()=>{fetch('/ping').catch(()=>{});},1500);
-window.addEventListener('pagehide',()=>{ navigator.sendBeacon('/bye'); });
+setInterval(()=>{ if(window.__wkPing){ window.__wkPing(); } else { fetch('/ping').catch(()=>{}); } },3000);
+window.addEventListener('pagehide',(e)=>{ if(e&&e.persisted) return; navigator.sendBeacon('/bye'); });
 </script></body></html>"""
 
 
@@ -1451,6 +1688,17 @@ def export_pdf(server: "MDViewServer", path: Path, progress=None,
     return rel
 
 
+class _QuietHTTPServer(ThreadingHTTPServer):
+
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
 class MDViewServer:
 
     def __init__(self, root: str | Path):
@@ -1462,6 +1710,9 @@ class MDViewServer:
         self.stop_requested = False
         self.exports: dict[str, dict] = {}
         self._export_lock = threading.Lock()
+        self._save_lock = threading.Lock()
+        self._eol: dict[str, str] = {}
+        self._ime = None
 
     def export_job(self, job: str) -> dict | None:
         with self._export_lock:
@@ -1490,19 +1741,54 @@ class MDViewServer:
         if self.httpd:
             return self
         handler = self._make_handler()
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.httpd = _QuietHTTPServer(("127.0.0.1", 0), handler)
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True, name="workknacks-markdown")
         self.thread.start()
         threading.Thread(target=_ensure_assets, daemon=True, name="workknacks-markdown-assets").start()
         return self
 
     def stop(self) -> None:
+        if self._ime is not None:
+            try:
+                self._ime.stop()
+            except Exception:
+                pass
+            self._ime = None
         if self.httpd:
             try:
                 self.httpd.shutdown()
             finally:
                 self.httpd.server_close()
         self.httpd = None
+
+    def remember_eol(self, rel: str, raw: bytes) -> None:
+        self._eol[rel] = "\r\n" if b"\r\n" in raw else "\n"
+
+    def save_document(self, path: Path, text: str) -> None:
+        rel = self._relative(path)
+        eol = self._eol.get(rel)
+        if eol is None:
+            try:
+                eol = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
+            except OSError:
+                eol = "\n"
+            self._eol[rel] = eol
+        if eol != "\n":
+            text = text.replace("\r\n", "\n").replace("\n", eol)
+        with self._save_lock:
+            _atomic_write(path, text.encode("utf-8"))
+
+    def ensure_ime_guard(self) -> None:
+        if self._ime is not None:
+            return
+        try:
+            from src.core.ime import ImeGuard
+        except Exception:
+            return
+        try:
+            self._ime = ImeGuard().start()
+        except Exception:
+            self._ime = None
 
     def view_url(self, path: str | Path) -> str:
         self.start()
@@ -1534,7 +1820,7 @@ class MDViewServer:
             raise PermissionError("文件必须位于根目录内")
 
     def _resolve(self, raw: str, md_only: bool = True) -> Path:
-        cand = (self.root / urllib.parse.unquote(raw)).resolve()
+        cand = (self.root / raw).resolve()
         try:
             cand.relative_to(self.root)
         except ValueError:
@@ -1551,6 +1837,8 @@ class MDViewServer:
 
         class Handler(BaseHTTPRequestHandler):
             server_version = "WorkKnacksMarkdown/1.0"
+            protocol_version = "HTTP/1.1"
+            timeout = 65
 
             def log_message(self, *a) -> None:
                 return
@@ -1561,6 +1849,10 @@ class MDViewServer:
                 try:
                     if parsed.path == "/ping":
                         server._note()
+                        self.send_response(HTTPStatus.NO_CONTENT)
+                        self.end_headers()
+                        return
+                    if parsed.path == "/favicon.ico":
                         self.send_response(HTTPStatus.NO_CONTENT)
                         self.end_headers()
                         return
@@ -1622,21 +1914,23 @@ class MDViewServer:
                     if parsed.path == "/render":
                         text = str(payload.get("text") or "").lstrip("\ufeff")
                         rel = str(payload.get("path") or "")
-                        pairs = render_blocks(text, server.root, rel)
+                        pairs = render_blocks_with_lines(text, server.root, rel)
                         have = payload.get("have")
                         if isinstance(have, list):
                             left = Counter(str(x) for x in have)
                             keys: list = []
+                            lines: list = []
                             blocks: dict = {}
-                            for k, h in pairs:
+                            for k, h, ln in pairs:
                                 keys.append(k)
+                                lines.append(ln)
                                 if left.get(k, 0) > 0:
                                     left[k] -= 1
                                 else:
                                     blocks[k] = '<div class="blk" data-k="%s">%s</div>' % (k, h)
-                            self._json({"keys": keys, "blocks": blocks})
+                            self._json({"keys": keys, "lines": lines, "blocks": blocks})
                         else:
-                            self._json({"html": "\n".join(h for _, h in pairs)})
+                            self._json({"html": "\n".join(h for _, h, _l in pairs)})
                         return
                     if parsed.path == "/save":
                         token = str(payload.get("token") or "")
@@ -1644,7 +1938,12 @@ class MDViewServer:
                             self.send_error(HTTPStatus.FORBIDDEN)
                             return
                         p = server._resolve(str(payload.get("path") or ""))
-                        p.write_text(str(payload.get("text") or ""), encoding="utf-8")
+                        server.save_document(p, str(payload.get("text") or ""))
+                        if payload.get("bye"):
+                            server.stop_requested = True
+                            self.send_response(HTTPStatus.NO_CONTENT)
+                            self.end_headers()
+                            return
                         self._json({"ok": True})
                         return
                     if parsed.path == "/export":
@@ -1691,6 +1990,8 @@ class MDViewServer:
                 rel = server._relative(path)
                 title = html.escape(path.name)
                 if is_edit:
+                    server.remember_eol(rel, path.read_bytes())
+                    server.ensure_ime_guard()
                     body = (
                         EDITOR_TEMPLATE.replace("__TITLE__", title)
                         .replace("__CSS__", BASE_CSS)
@@ -1791,7 +2092,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--view", action="store_true", help="只读查看而非编辑")
     ap.add_argument("--stay", action="store_true", help="标签页关闭后进程仍挂起，Ctrl+C 退出")
     ap.add_argument("--no-open", action="store_true", help="启动服务但不弹浏览器（调试用）")
-    ap.add_argument("--idle", type=float, default=20.0, help="无心跳多少秒后自动退出(默认 20)")
+    ap.add_argument("--idle", type=float, default=3600.0,
+                    help="无心跳多少秒后自动退出(默认 3600)。别调小：标签页被切到后台时"
+                         "浏览器会把定时器降到每分钟一次，心跳跟不上就会误判成已关闭")
     ap.add_argument("--print-url", action="store_true", help="把打开地址打印到终端")
     ap.add_argument("--version", action="version", version=f"WorkKnacks Markdown {__version__}")
     a = ap.parse_args(argv)

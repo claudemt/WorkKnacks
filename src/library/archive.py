@@ -16,7 +16,6 @@ from .rename import build_name
 
 
 def _snap(root, affected, index=None) -> None:
-    """改动性操作前快照受影响路径；REALTIME_BACKUP=0 时退化为 no-op。"""
     HistoryStore(root).before_mutation(affected, index)
 
 
@@ -276,7 +275,6 @@ def rename_archived_entry(
         if entry.folder and entry.supplementary_attachments:
             return _rename_supplement_only_parent(root_path, entry, library_index, template)
         raise FileNotFoundError(str(current_pdf))
-    # 底线：改名不改变字节，但源 PDF 先校验，损坏在操作前就暴露。
     ensure_pdf_openable(current_pdf, label='源 PDF')
     old_folder = current_pdf.parent
     old_name = current_pdf.name
@@ -301,9 +299,6 @@ def rename_archived_entry(
         try:
             shutil.move(str(old_folder), str(target_folder))
         except OSError:
-            # shutil.move 在 os.rename 失败时会退化为“复制 + 删除”，若源目录被占用
-            # （如 PDF 正被阅读器/预览打开），删除失败会留下一个半成品副本目录。
-            # 这里把已复制的半成品回滚掉，避免出现内容重复的两个文件夹。
             if target_folder.exists() and old_folder.exists():
                 shutil.rmtree(target_folder, ignore_errors=True)
             raise
@@ -460,7 +455,6 @@ def _validate_pdf(root: str | os.PathLike[str], src: str | os.PathLike[str]) -> 
         source.relative_to(root_path)
     except ValueError as exc:
         raise ValueError('源文件必须位于项目根目录内') from exc
-    # 底线：源 PDF 先校验，坏文件在移动前就报错，绝不让损坏进入归档。
     ensure_pdf_openable(source, label='源 PDF')
     return root_path, source
 

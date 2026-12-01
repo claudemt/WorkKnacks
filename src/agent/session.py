@@ -4,11 +4,11 @@ import json
 import threading
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from src.core.project_paths import ProjectPaths
+from src.core.runtime import now_stamp
 
 
 _LOCK_GUARD = threading.Lock()
@@ -85,7 +85,7 @@ class SessionStore:
     def create(self, title: str = '新会话') -> SessionInfo:
         with self._lock:
             self._reload_locked()
-            now = _now()
+            now = now_stamp()
             session_id = str(uuid.uuid4())
             self._meta[session_id] = {
                 'id': session_id,
@@ -125,7 +125,7 @@ class SessionStore:
             self._reload_locked()
             if session_id not in self._meta:
                 raise KeyError(session_id)
-            record = {'ts': _now(), 'role': role, 'content': str(content), **extra}
+            record = {'ts': now_stamp(), 'role': role, 'content': str(content), **extra}
             with self.path_for(session_id).open('a', encoding='utf-8') as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + '\n')
             meta = self._meta[session_id]
@@ -138,7 +138,7 @@ class SessionStore:
             self._reload_locked()
             if session_id in self._meta:
                 self._meta[session_id]['native_started'] = True
-                self._meta[session_id]['updated_at'] = _now()
+                self._meta[session_id]['updated_at'] = now_stamp()
                 self._save_meta_locked()
 
     def read(self, session_id: str, limit: int | None = None) -> list[dict[str, Any]]:
@@ -165,7 +165,7 @@ class SessionStore:
             if session_id not in self._meta:
                 raise KeyError(session_id)
             self._meta[session_id]['title'] = _safe_title(title)
-            self._meta[session_id]['updated_at'] = _now()
+            self._meta[session_id]['updated_at'] = now_stamp()
             self._save_meta_locked()
 
     def delete(self, session_id: str) -> None:
@@ -185,10 +185,6 @@ class SessionStore:
             return stat.st_mtime_ns, stat.st_size
         except OSError:
             return 0, 0
-
-
-def _now() -> str:
-    return datetime.now().isoformat(timespec='seconds')
 
 
 def _safe_title(value: str) -> str:

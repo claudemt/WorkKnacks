@@ -19,12 +19,6 @@ ENGINES = [
 
 
 class ParseDialog(tk.Toplevel):
-    """Standalone 解析 dialog with an explicit engine choice (arXiv / MinerU).
-
-    Runs ``parse_document`` on the selected file. arXiv re-downloads the real
-    TeX source (best when available); MinerU runs pure OCR/MD parsing. Logs
-    every step so the user can see what happened.
-    """
 
     def __init__(self, parent, workspace: ProjectWorkspace, source_path: str, on_done=None):
         super().__init__(parent)
@@ -135,7 +129,7 @@ class ParseDialog(tk.Toplevel):
                     None,
                 )
             except Exception:
-                pass  # 快照失败不阻塞解析
+                pass
             arxiv_id, title, authors, year = self._entry_hints()
 
             arxiv_only = engine == 'arxiv'

@@ -433,7 +433,6 @@ class MainWindow(tk.Tk):
         return recognize
 
     def _make_network_search(self, path: Path):
-        """联网搜索（OpenAlex/Crossref 合并填空）：仅按用户需求触发，不影响自动识别。"""
         import re
 
         from src.library.crossref import merge_network_metadata
@@ -523,8 +522,6 @@ class MainWindow(tk.Tk):
                 part in {'parsed', 'translations', 'notes'} or part.startswith('.')
                 for part in rel_parent.split('/')
             ):
-                # 兼容场景：.workknacks 被用户删除后索引为空，而该 PDF 位于已有文献文件夹内。
-                # 按所在文件夹原地登记并重命名，而不是把它当作新文献归档成重复文件夹。
                 placeholder = LibraryEntry(title=path.parent.name, item_type='document', folder=rel_parent)
                 placeholder.files['pdf'] = path.name
                 confirmed = self._preserve_entry_identity(placeholder, confirmed)

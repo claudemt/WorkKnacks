@@ -14,21 +14,18 @@ from src.library.cn_meta import (
 
 
 def test_year_matches_inline_chinese():
-    # 回归：\b 在汉字两侧失效（汉字是 Unicode 词字符），导致「于2005年」匹配不到
     assert _YEAR_RE.search('于2005年5月1日起施行').group(0) == '2005'
     assert _YEAR_RE.search('2025 Vol.40, No.5').group(0) == '2025'
-    assert _YEAR_RE.search('12005年') is None  # 不是更长数字的一部分
+    assert _YEAR_RE.search('12005年') is None
 
 
 def test_split_space_separated_multi_author():
     assert _split_authors('许皓 李百浩') == ['许皓', '李百浩']
     assert _split_authors('许皓和李百浩') == ['许皓', '李百浩']
-    # 双字名内部的空格不能拆（李 扬 → 一个名字）
     assert _split_authors('李 扬') == ['李 扬']
 
 
 def test_author_line_with_english_romanization():
-    # 中文期刊作者行常附英文转写：只取开头中文段
     meta: dict = {}
     title = {'y1': 100.0, 'size': 18.0}
     blocks = [
@@ -39,7 +36,6 @@ def test_author_line_with_english_romanization():
 
 
 def test_author_line_rejects_body_fragment():
-    # 正文片段（含引号/书名号/长句）不能误当作者
     title = {'y1': 100.0, 'size': 18.0}
     blocks = [
         {'y0': 110, 'y1': 120, 'size': 9, 'text': '史而言，“梁陈方案”是一个无法回避的重要问题'},
@@ -76,7 +72,6 @@ def test_rare_surname_recall():
 
 
 def test_title_not_stripped_as_author():
-    # 无年份、无作者时，标题片段不能误当作者
     meta = parse_cn_filename('规划北京 - 梁陈方案新考')
     assert meta['authors'] == []
     assert '规划北京' in meta['title']
@@ -97,7 +92,6 @@ def test_identifiers_extraction():
 
 
 def test_journal_from_vol_issue_strip():
-    # 刊名与「第X卷 第X期」同页眉条（苏联因素 版式）：应取到纯中文刊名
     meta: dict = {}
     lines = [
         {'text': '2018 年5 月', 'y0': 59.0},
@@ -110,7 +104,6 @@ def test_journal_from_vol_issue_strip():
 
 
 def test_journal_not_from_far_away_line():
-    # 卷期条附近若无可信纯中文刊名，则不应误取远处正文行
     meta: dict = {}
     lines = [
         {'text': '第25 卷 第3 期', 'y0': 72.5},
@@ -121,7 +114,6 @@ def test_journal_not_from_far_away_line():
 
 
 def test_affiliation_from_author_bio_footnote():
-    # 页脚「作者：X，单位，职务」兜底取机构（韩林飞 版式）
     lines = [
         {'text': '作者：韩林飞，建筑学博士，北京交通大学建筑与艺术学院，教授', 'y0': 710.0},
     ]
@@ -142,7 +134,6 @@ def test_isbn_only_when_valid_length():
     meta: dict = {}
     _extract_cn_identifiers(meta, 'ISBN：978-7-114-12345-6')
     assert meta['isbn'] == '9787114123456'
-    # 文章编号里的数字串不能误判为 ISBN
     meta2: dict = {}
     _extract_cn_identifiers(meta2, '文章编号：1000-1891(2019)02-0123-07')
     assert 'isbn' not in meta2 or not meta2['isbn']

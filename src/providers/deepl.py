@@ -97,4 +97,3 @@ class DeepLTranslateProvider(TranslationProvider):
         return translations[0].get('text', '')
 
 ProviderRegistry.register(DeepLTranslateProvider)
-

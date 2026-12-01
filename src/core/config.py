@@ -77,4 +77,3 @@ class Config:
         env_path.write_text(''.join(output), encoding='utf-8')
 
 config = Config()
-

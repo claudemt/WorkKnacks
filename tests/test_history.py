@@ -24,8 +24,8 @@ def test_archive_move_undone():
     with tempfile.TemporaryDirectory() as d:
         root = _build(Path(d))
         hs = HistoryStore(root)
-        hs.before_mutation([root / 'note-a.pdf'])  # 快照受影响源文件
-        (root / 'note-a' / 'note-a.pdf').write_bytes(b'%PDF-1.4 PDF-A')  # simulate archive move
+        hs.before_mutation([root / 'note-a.pdf'])
+        (root / 'note-a' / 'note-a.pdf').write_bytes(b'%PDF-1.4 PDF-A')
         (root / 'note-a.pdf').unlink()
         hs.undo(None)
         assert (root / 'note-a.pdf').read_bytes() == b'%PDF-1.4 PDF-A'
@@ -39,15 +39,15 @@ def test_two_step_undo_each_own_op():
     with tempfile.TemporaryDirectory() as d:
         root = _build(Path(d))
         hs = HistoryStore(root)
-        hs.before_mutation([root / 'note-a.pdf'])  # op1 快照源文件
+        hs.before_mutation([root / 'note-a.pdf'])
         (root / 'note-a' / 'note-a.pdf').write_bytes(b'%PDF-1.4 PDF-A')
         (root / 'note-a.pdf').unlink()
-        hs.before_mutation([root / 'note-a'])  # op2 surgical
+        hs.before_mutation([root / 'note-a'])
         (root / 'note-a' / 'note.md').write_text('note')
-        hs.undo(None)  # revert op2
+        hs.undo(None)
         assert not (root / 'note-a' / 'note.md').exists()
         assert (root / 'note-a' / 'note-a.pdf').exists()
-        hs.undo(None)  # revert op1
+        hs.undo(None)
         assert (root / 'note-a.pdf').read_bytes() == b'%PDF-1.4 PDF-A'
         assert not (root / 'note-a' / 'note-a.pdf').exists()
         assert hs.can_undo() is False
@@ -58,7 +58,7 @@ def test_deleted_folder_recreated():
     with tempfile.TemporaryDirectory() as d:
         root = _build(Path(d))
         hs = HistoryStore(root)
-        hs.before_mutation([root / 'note-a'])  # 快照受影响文件夹
+        hs.before_mutation([root / 'note-a'])
         shutil.rmtree(root / 'note-a')
         hs.undo(None)
         assert (root / 'note-a' / 'citation.bib').read_text() == '@a{}'
@@ -71,7 +71,7 @@ def test_created_target_removed_on_undo():
         root = _build(Path(d))
         hs = HistoryStore(root)
         hs.before_mutation([])
-        hs.before_mutation([root / 'brand-new'])  # didn't exist at capture
+        hs.before_mutation([root / 'brand-new'])
         (root / 'brand-new').mkdir()
         (root / 'brand-new' / 'x.txt').write_text('x')
         hs.undo(None)
@@ -139,30 +139,29 @@ def test_grouped_batch_undone_in_one_step():
     with tempfile.TemporaryDirectory() as d:
         root = _build(Path(d))
         hs = HistoryStore(root)
-        hs.before_mutation([])  # baseline
+        hs.before_mutation([])
         hs.begin_group()
         hs.before_mutation([root / 'note-a'])
         (root / 'note-a' / 'g.md').write_text('g')
-        hs.before_mutation([root / 'note-b'])  # 目标本不存在 → 验证孤儿清理
+        hs.before_mutation([root / 'note-b'])
         (root / 'note-b').mkdir()
         (root / 'note-b' / 'b.pdf').write_bytes(b'B')
         hs.end_group()
         assert (root / 'note-a' / 'g.md').read_text() == 'g'
         assert (root / 'note-b' / 'b.pdf').read_bytes() == b'B'
-        desc = hs.undo(None)  # 一次撤回 = 整批
+        desc = hs.undo(None)
         assert desc and '批量' in desc
         assert not (root / 'note-a' / 'g.md').exists()
         assert not (root / 'note-b').exists()
         assert (root / 'note-a' / 'citation.bib').exists()
-        assert hs.can_undo() is True  # 基线仍在，还可再撤一步
+        assert hs.can_undo() is True
 
 
 def test_group_shared_across_instances():
-    # 模拟批量 worker：各自 new 一个 HistoryStore，共用模块级组栈。
     _enable()
     with tempfile.TemporaryDirectory() as d:
         root = _build(Path(d))
-        HistoryStore(root).before_mutation([])  # baseline
+        HistoryStore(root).before_mutation([])
         HistoryStore(root).begin_group()
         try:
             HistoryStore(root).before_mutation([root / 'note-a'])
@@ -173,7 +172,7 @@ def test_group_shared_across_instances():
             HistoryStore(root).end_group()
         hs = HistoryStore(root)
         assert hs.can_undo() is True
-        hs.undo(None)  # 一步还原两条跨实例记录
+        hs.undo(None)
         assert not (root / 'note-a' / 'x.md').exists()
         assert not (root / 'note-a' / 'y.md').exists()
         assert (root / 'note-a' / 'citation.bib').exists()
@@ -181,8 +180,6 @@ def test_group_shared_across_instances():
 
 
 def test_rename_archived_entry_when_target_differs_does_not_crash():
-    # 回归：rename_archived_entry 里 `*target_folder`（Path 不能 * 解包）曾抛
-    # TypeError，导致「编辑→保存→按规范名重命名文件夹」在目标名≠当前名时失败。
     _enable()
     from src.library.archive import archive_pdf, rename_archived_entry
     from src.library.history import HistoryStore
@@ -196,7 +193,7 @@ def test_rename_archived_entry_when_target_differs_does_not_crash():
         idx = LibraryIndex(root)
         HistoryStore(root).before_mutation([])
         entry = idx.get(res.entry.id)
-        entry.title = '一个完全不同的新标题'  # 强制目标文件夹名 ≠ 当前名
+        entry.title = '一个完全不同的新标题'
         new_res = rename_archived_entry(root, entry, index=idx)
         assert new_res.folder.name.startswith('张三')
         assert '新标题' in new_res.folder.name
@@ -220,10 +217,10 @@ def test_rename_archived_entry_undone():
         idx = LibraryIndex(root)
         rename_archived_entry(root, idx.get(res.entry.id))
         hs = HistoryStore(root)
-        hs.undo(None)  # revert rename -> back to archived state
+        hs.undo(None)
         assert res.folder.exists()
         assert hs.can_undo() is True
-        hs.undo(None)  # revert archive -> back to loose pdf
+        hs.undo(None)
         assert (root / 'draft.pdf').read_bytes() == b'%PDF-1.4'
         assert not res.folder.exists()
         assert hs.can_undo() is False

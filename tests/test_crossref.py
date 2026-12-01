@@ -120,7 +120,6 @@ def test_search_openalex_rejects_english():
 
 
 def test_openalex_abstract_reassembles_inverted_index():
-    # 无序倒排词表 → 按位置重组为有序句子
     item = {'abstract_inverted_index': {
         '规划': [0, 4], '北京': [1], '城市': [2], '研究': [3], '分析': [5],
     }}
@@ -154,10 +153,9 @@ def test_merge_network_metadata_fills_empty_only():
         'abstract_inverted_index': {'苏联': [0]},
         'doi': 'https://doi.org/10.1/x',
     })
-    # 模拟文件名路径已填标题/作者：不得被覆盖
     local.title = '20世纪50年代北京城市规划中的苏联因素'
     filled = merge_network_metadata(local, net)
-    assert local.title == '20世纪50年代北京城市规划中的苏联因素'  # 标题不被覆盖
+    assert local.title == '20世纪50年代北京城市规划中的苏联因素'
     assert local.publication_title == '当代中国史研究'
     assert local.volume == '25' and local.issue == '3'
     assert local.pages == '97-105'
@@ -180,7 +178,6 @@ def test_search_openalex_prefers_title_filter_then_falls_back():
     assert entry is not None
     assert 'filter=title.search' in called[0]
 
-    # 第一段（title.filter）无结果 → 回退 search=
     def first_empty_then_hit(url):
         called2.append(url)
         return json.dumps({'results': [hit]}, ensure_ascii=False) if 'search=' in url and 'filter=' not in url \

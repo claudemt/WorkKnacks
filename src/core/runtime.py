@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from pathlib import Path
+
+
+def now_stamp() -> str:
+    return datetime.now().isoformat(timespec='seconds')
 
 
 def runtime_dir() -> Path:

@@ -1,8 +1,5 @@
-# -*- coding: utf-8 -*-
-"""PDF 底线保障回归测试：字节完好 + 路径可打开。"""
 from __future__ import annotations
 
-import shutil
 import tempfile
 from pathlib import Path
 
@@ -47,10 +44,9 @@ def test_ensure_rejects_empty_file():
 
 
 def test_ensure_rejects_overlong_path():
-    # 构造超 260 字符的真实文件路径，校验必须抛出明确错误
     with tempfile.TemporaryDirectory() as d:
         base = Path(d)
-        parts = ['x' * 30] * 12  # 12 层深目录
+        parts = ['x' * 30] * 12
         cur = base
         for part in parts:
             cur = cur / part
@@ -63,7 +59,6 @@ def test_ensure_rejects_overlong_path():
 
 
 def test_archive_rejects_corrupt_source_before_move():
-    # 坏源 PDF：必须报错且文件原地不动，绝不进入归档
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         src = root / 'broken.pdf'
@@ -82,7 +77,7 @@ def test_archive_preserves_pdf_bytes_and_openable():
         ProjectPaths.for_root(root).ensure()
         res = archive_pdf(root, src, _entry())
         assert res.pdf.read_bytes() == _pdf_bytes()
-        ensure_pdf_openable(res.pdf)  # 归档后自动校验已通过
+        ensure_pdf_openable(res.pdf)
         assert len(str(res.pdf)) < WINDOWS_SHELL_PATH_LIMIT
 
 
@@ -95,7 +90,7 @@ def test_rename_preserves_pdf_bytes_and_openable():
         idx = LibraryIndex(root)
         res = archive_pdf(root, src, _entry(title='旧标题', year=2020), index=idx)
         entry = idx.get(res.entry.id)
-        entry.title = '一个完全不同的新标题'  # 触发文件夹改名
+        entry.title = '一个完全不同的新标题'
         new_res = rename_archived_entry(root, entry, index=idx)
         assert new_res.pdf.read_bytes() == _pdf_bytes()
         ensure_pdf_openable(new_res.pdf)

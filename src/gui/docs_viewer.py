@@ -144,5 +144,3 @@ def open_docs(doc_name: str = 'index'):
     _render_page(path)
     webbrowser.open(f'{_serve_docs()}/{path.stem}.html')
     return True
-
-

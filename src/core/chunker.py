@@ -49,5 +49,3 @@ class TextChunker:
         if remaining.strip():
             chunks.append(remaining.strip())
         return chunks
-
-

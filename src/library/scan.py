@@ -44,5 +44,3 @@ def scan_project(root: str | Path, index: LibraryIndex | None = None) -> ScanRes
     result.organized.sort(key=lambda p: p.name.casefold())
     result.failed.sort(key=lambda p: p.name.casefold())
     return result
-
-

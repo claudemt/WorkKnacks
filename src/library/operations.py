@@ -17,8 +17,6 @@ class ParseRequiredError(RuntimeError):
     pass
 
 
-
-
 def parsed_latex_path(source: str | Path) -> Path:
     return ArtifactLayout.for_source(source).parsed_tex
 

@@ -58,7 +58,6 @@ class BatchDialog(tk.Toplevel):
         paths: list[Path] = []
         for path in scan.raw:
             path = path.resolve()
-            # 只选根目录散落的 PDF：已归档进文献文件夹的 PDF 不再参与批量识别。
             if path.parent != root_resolved:
                 continue
             if path in seen or self._is_generated_pdf(path):
@@ -69,7 +68,6 @@ class BatchDialog(tk.Toplevel):
         self.listbox.delete(0, tk.END)
         for path in self.paths:
             self.listbox.insert(tk.END, path.relative_to(self.root_path).as_posix())
-        # 默认全选：打开即选全部 PDF
         if self.paths:
             self.listbox.selection_set(0, tk.END)
         self.select_all_var.set(bool(self.paths))

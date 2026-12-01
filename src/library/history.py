@@ -11,13 +11,8 @@ from src.core.config import config
 from src.core.project_paths import ProjectPaths
 from src.library.pdf_safety import ensure_pdf_openable
 
-# `.workknacks` 下不纳入快照/还原的子目录。
-# `state` 排除：index.json 单独拷贝还原，整目录还原会冲掉 agent.json/workspace.json。
-# 不放在 backups/sessions 下，避免被 config_dialog「清理缓存」误删。
 
 _GLOBAL_LOCK = threading.Lock()
-# 撤回分组：模块级共享，跨 HistoryStore 实例生效（批量 worker 各自 new 一个实例，
-# 但都用 _GLOBAL_LOCK + 这份全局组栈，使整批 before_mutation 落在同一个 group_id 上）。
 _group_stack: list[int] = []
 _group_seq: int = 0
 
@@ -60,19 +55,12 @@ def _remove_path(p: Path) -> None:
 
 
 class HistoryStore:
-    """绑定项目根的撤回快照仓库，存于 `.workknacks/history/`。
-
-    每次改动性操作前调用 `before_mutation(affected)`：历史为空时做一次全量基线，
-    之后只拷贝受影响路径（内容），但始终记录完整相对路径清单用于孤儿清理。
-    `undo()` 还原受影响路径内容 + 删除操作新建的孤儿路径 + 还原 index.json。
-    """
 
     def __init__(self, root: str | os.PathLike[str]):
         self.root = Path(root).expanduser().resolve()
         self.paths = ProjectPaths.for_root(self.root)
         self.dir = self.paths.history
         self.manifest_path = self.dir / 'history.json'
-        # 模块级全局锁：批量 worker 各自创建实例，用同一把锁串行化捕获/清单写。
         self._lock = _GLOBAL_LOCK
         self._entries = self._load_manifest()
 
@@ -125,25 +113,21 @@ class HistoryStore:
             self._entries = []
 
     def begin_group(self) -> None:
-        """开启一个撤回分组：组内所有 before_mutation 合成一个撤回步。线程安全、跨实例生效。"""
         with self._lock:
             global _group_seq
             _group_seq += 1
             _group_stack.append(_group_seq)
 
     def end_group(self) -> None:
-        """结束最近的撤回分组。仅在对应的所有 before_mutation 完成后调用。"""
         with self._lock:
             if _group_stack:
                 _group_stack.pop()
 
     @staticmethod
     def _entry_gid(entry: dict) -> object:
-        # 组内条目共享 group_id；组外条目各用自己的 seq；老历史缺字段时回退 seq → 单步不粘连。
         return entry.get('group_id', entry.get('seq'))
 
     def _iter_project(self):
-        """产出 (path, rel)；跳过 `.workknacks` 与任何隐藏路径。"""
         for path in self.root.rglob('*'):
             try:
                 rel = path.relative_to(self.root).as_posix()
@@ -168,7 +152,6 @@ class HistoryStore:
             if rel.startswith('.workknacks') or any(x.startswith('.') for x in _rel_parts(rel)):
                 continue
             rels.append(rel)
-        # 去重：父目录已包含时丢弃子路径（按深度升序，父先入列）。
         rels = sorted(set(rels), key=lambda r: (r.count('/'), r))
         out: list[str] = []
         for rel in rels:
@@ -190,9 +173,6 @@ class HistoryStore:
 
             listing: list[str] = []
             records: list[dict] = []
-            # 只快照本次受影响路径（含首次：基线语义保留在清单记录里，不再整库复制）。
-            # 原先首次操作会 copytree 整个项目（含全部 PDF），是 .workknacks 急剧膨胀、
-            # 用户反复删除它的根源；受影响路径已足够支撑撤回还原与孤儿清理。
             for _path, rel in self._iter_project():
                 listing.append(rel)
             for rel in self._resolve_affected(affected):
@@ -233,7 +213,6 @@ class HistoryStore:
             _remove_path(self.root / rel)
 
     def _undo_one(self, entry: dict) -> None:
-        """还原单个快照 entry：恢复受影响路径 + 孤儿清理 + 还原 index.json。"""
         snap_dir = self.dir / entry.get('dir', '')
         if not snap_dir.is_dir():
             return
@@ -246,7 +225,6 @@ class HistoryStore:
             except (OSError, json.JSONDecodeError):
                 records = []
 
-        # 1) 还原受影响路径内容
         for rec in records:
             rel = rec.get('rel')
             if not rel or rel == 'index.json':
@@ -263,7 +241,6 @@ class HistoryStore:
                     else:
                         shutil.copy2(src, target)
 
-        # 2) 孤儿清理：删除操作新建、不在捕获时清单里的路径
         listing: set[str] = set()
         lp = snap_dir / 'listing.json'
         if lp.exists():
@@ -273,7 +250,6 @@ class HistoryStore:
                 listing = set()
         self._delete_orphans(listing)
 
-        # 3) 还原 index.json
         idx_snap = snap_dir / 'index.json'
         idx_target = self.paths.index
         if idx_snap.exists():
@@ -285,8 +261,6 @@ class HistoryStore:
             _remove_path(idx_target)
             _remove_path(idx_target.with_suffix('.json.bak'))
 
-        # 底线：撤回恢复的 PDF 必须字节完好且路径可被外壳打开；任一失败则整体报错，
-        # 撤回步保留在清单中，用户可重试或继续排查。
         failed: list[str] = []
         for rec in records:
             rel = rec.get('rel')
@@ -306,7 +280,6 @@ class HistoryStore:
             self._entries = self._load_manifest()
             if not self._entries:
                 return None
-            # 弹出一个撤回步：顶部同 group_id 的连续条目（组内=整批；组外=单条）。
             gid = self._entry_gid(self._entries[-1])
             undone: list[dict] = []
             while self._entries and self._entry_gid(self._entries[-1]) == gid:

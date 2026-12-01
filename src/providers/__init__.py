@@ -3,4 +3,3 @@ from .base import ProviderRegistry, BaseProvider, TranslationProvider, ParseProv
 from . import mineru, deepl
 
 registry = ProviderRegistry
-

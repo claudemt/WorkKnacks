@@ -2,9 +2,7 @@ import os
 import time
 
 from .progress import ProgressManager
-from .tokenizer import (
-    GLOSSARY, assemble, build_chunks,
-)
+from .tokenizer import GLOSSARY
 from .chunker import TextChunker
 from .academic_translation import AcademicLatexPlan, AcademicMarkdownPlan, translate_segment_preserving_tokens
 
@@ -123,53 +121,6 @@ def _translate_academic_markdown(file_path: str, content: str, provider, target_
     for a, b in GLOSSARY:
         result = result.replace(a, b)
     return result
-
-def _translate_tokens(file_path: str, tokens, provider, target_lang,
-                      source_lang, progress, progress_cb, cancel_flag,
-                      usage_cb) -> str:
-
-    chunks = build_chunks(tokens, provider.meta.max_chunk_chars or 1350)
-    total = len(chunks)
-    trans_map = {}
-
-    for ci, ch in enumerate(chunks):
-        if cancel_flag and cancel_flag():
-            raise InterruptedError('用户取消')
-        cached = progress.get_chunk(file_path, ci) if progress else None
-        if cached is not None:
-            trans_map[ci] = cached
-        else:
-            translated = _translate_chunk(provider, ch, target_lang, source_lang)
-            trans_map[ci] = translated
-            if usage_cb:
-                usage_cb(sum(len(piece) for _, piece in ch['pieces']))
-            if progress:
-                progress.set_chunk(file_path, ci, translated)
-            _pace(provider)
-        if progress_cb:
-            progress_cb(ci + 1, total, f'块 {ci + 1}/{total}')
-
-    result = assemble(tokens, chunks, trans_map)
-    for a, b in GLOSSARY:
-        result = result.replace(a, b)
-    return result
-
-
-def _translate_chunk(provider, chunk, target_lang, source_lang) -> str:
-
-
-    pieces = chunk['pieces']
-    text = '\n'.join(piece for _, piece in pieces)
-    translated = _call_with_retry(provider, text, target_lang, source_lang)
-    if translated.count('\n') == len(pieces) - 1:
-        return translated
-
-
-    parts = []
-    for _, piece in pieces:
-        parts.append(_call_with_retry(provider, piece, target_lang, source_lang))
-    return '\n'.join(parts)
-
 
 def _translate_plain(file_path: str, content: str, provider, target_lang,
                      source_lang, progress, progress_cb, cancel_flag,

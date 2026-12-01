@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 from copy import deepcopy
-from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 from threading import RLock
@@ -11,13 +10,10 @@ from threading import RLock
 from .entry import LibraryEntry, normalize_doi
 from .rename import DEFAULT_RENAME_TEMPLATE
 from src.core.project_paths import ProjectPaths
+from src.core.runtime import now_stamp
 
 
 INDEX_VERSION = 3
-
-
-def _now() -> str:
-    return datetime.now().isoformat(timespec='seconds')
 
 
 class LibraryIndex:
@@ -38,7 +34,7 @@ class LibraryIndex:
             'renameTemplate': DEFAULT_RENAME_TEMPLATE,
             'mappings': {},
             'entries': {},
-            'updatedAt': _now(),
+            'updatedAt': now_stamp(),
         }
 
     def _load(self) -> dict:
@@ -67,7 +63,7 @@ class LibraryIndex:
         with self._lock:
             self.internal_dir.mkdir(parents=True, exist_ok=True)
             self.data['version'] = INDEX_VERSION
-            self.data['updatedAt'] = _now()
+            self.data['updatedAt'] = now_stamp()
             temp = self.path.with_suffix('.json.tmp')
             payload = json.dumps(self.data, ensure_ascii=False, indent=2, sort_keys=False)
             temp.write_text(payload, encoding='utf-8')
@@ -138,7 +134,7 @@ class LibraryIndex:
             'entryId': entry.id,
             'originalName': original_name,
             'folder': folder,
-            'movedAt': _now(),
+            'movedAt': now_stamp(),
         }
         if save:
             self.save()
@@ -150,7 +146,7 @@ class LibraryIndex:
             'entryId': '',
             'originalName': Path(relative_pdf).name,
             'folder': '',
-            'movedAt': _now(),
+            'movedAt': now_stamp(),
             'message': message,
         }
         self.save()

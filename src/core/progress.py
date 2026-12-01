@@ -76,5 +76,3 @@ class ProgressManager:
     def total_cached(self, file_path: str) -> int:
         fh = self.file_hash(file_path)
         return len(self.state.get(fh, {}))
-
-

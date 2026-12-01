@@ -182,7 +182,6 @@ def _ensure_arxiv_document(text: str) -> str:
 
 
 def _tex_bin_dirs() -> list[Path]:
-    """Likely TeX bin dirs, from config override then common install locations."""
     dirs: list[Path] = []
     configured = os.environ.get('TEX_BIN_DIR', '').strip()
     if configured:

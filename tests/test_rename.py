@@ -1,8 +1,5 @@
-# -*- coding: utf-8 -*-
-"""回归测试：build_name 的根路径自适应上限，保证 PDF 路径（含冲突后缀）< 260。"""
 from __future__ import annotations
 
-import os
 import tempfile
 from pathlib import Path
 
@@ -39,25 +36,22 @@ def test_build_name_root_budget_keeps_pdf_under_260():
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         cap = _expected_cap(root)
-        entry = _entry('X' * 200)  # 超长标题
+        entry = _entry('X' * 200)
         base = build_name(entry, root=root)
         assert len(base) <= cap
         pdf = root / base / (base + '.pdf')
         assert len(str(pdf)) < WINDOWS_SHELL_PATH_LIMIT
-        # 冲突后缀“( 2)”后仍不超限
         conflicted = root / (base + ' (2)') / (base + ' (2)' + '.pdf')
         assert len(str(conflicted)) < WINDOWS_SHELL_PATH_LIMIT
 
 
 def test_build_name_no_unnecessary_truncation():
-    # 短名称不应被根路径预算误伤
     entry = _entry('Introduction to Quantum Optics')
     base = build_name(entry, root=Path(tempfile.mkdtemp()))
     assert base == 'Li and Wen - 2026 - Introduction to Quantum Optics'
 
 
 def test_build_name_word_boundary_truncation():
-    # 截断发生在词边界，不切断单词中间
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         entry = _entry('Amazing '.join(['Word']) + ' Long' * 200)
@@ -67,7 +61,6 @@ def test_build_name_word_boundary_truncation():
 
 
 def test_build_name_long_root_more_aggressive():
-    # 根路径越深，可用文件夹名越短（自适应）
     with tempfile.TemporaryDirectory() as d:
         shallow = Path(d) / 'a'
         deep = Path(d) / ('b' * 60)

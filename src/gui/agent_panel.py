@@ -92,7 +92,7 @@ class AgentPanel(ttk.Frame):
         menu.add_separator()
         menu.add_command(label='撤销最近一次 AI 写回', command=self._undo_last)
         menu.add_separator()
-        menu.add_command(label='AI 使用帮助', command=lambda: docs_viewer.open_docs('agent-workbench'))
+        menu.add_command(label='AI 使用帮助', command=lambda: docs_viewer.open_docs('agent'))
         try:
             x = self.more_btn.winfo_rootx()
             y = self.more_btn.winfo_rooty() + self.more_btn.winfo_height()

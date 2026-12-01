@@ -26,7 +26,6 @@ def _safe_extract(archive: tarfile.TarFile, destination: Path) -> None:
 
 
 def _is_pdf_or_binary(data: bytes) -> bool:
-    """Return True when a payload is a PDF or binary — i.e. NOT TeX source."""
     if not data:
         return True
     head = data[:4096]
@@ -81,7 +80,6 @@ def _has_documentclass(path: Path) -> bool:
 
 
 def _is_text_latex(path: Path) -> bool:
-    """Reject files that aren't real LaTeX (e.g. a PDF mislabeled .tex)."""
     try:
         with path.open('rb') as fh:
             head = fh.read(2048)
@@ -124,12 +122,6 @@ def _title_tokens(title: str) -> list[str]:
 
 
 def _title_similarity(left: str, right: str) -> float:
-    """Jaccard similarity over normalized content-word sets.
-
-    Punctuation/word-order differences (e.g. 'PINEM)- theoretical' vs
-    'PINEM: theoretical', en-dash vs hyphen) don't hurt the score, but a
-    *different* paper sharing a few words scores well below a true match.
-    """
     a = set(_title_tokens(left))
     b = set(_title_tokens(right))
     if not a or not b:
@@ -184,13 +176,6 @@ def _search_arxiv(query: str, *, timeout: int, max_results: int = 5) -> list[dic
 
 
 def _verify_candidate(meta: dict, title: str, authors=None, year=None) -> bool:
-    """Return True only when the arXiv entry is (very likely) the same paper.
-
-    Title similarity alone is not enough — a different paper sharing most of a
-    title (e.g. Dahan 2018 'Anomalous Photon-induced Near-field Electron
-    Microscopy' vs Barwick 2009) passes a pure-title check. So when author
-    names are known we additionally require at least one matching family name.
-    """
     sim = _title_similarity(meta['title'], title)
     if sim < 0.5:
         return False
@@ -210,13 +195,6 @@ def arxiv_id_for_title(
     year: int | None = None,
     timeout: int = 30,
 ) -> str:
-    """Search arXiv and return the ID of the paper matching ``title`` (or '').
-
-    Verifies each candidate against the known title and (when available)
-    author/year hints so a similarly-titled *different* paper is never adopted.
-    Returns '' when nothing can be confirmed — the caller then falls back to
-    MinerU rather than risk attaching the wrong source.
-    """
     query = str(title or '').strip()
     if not query:
         return ''
@@ -251,12 +229,6 @@ def fetch_arxiv_source(
     timeout: int = 60,
     status: Callable[[str], None] | None = None,
 ) -> Path | None:
-    """Download a paper's real TeX source from arXiv into ``parse_dir``.
-
-    Returns the path to ``main.tex`` (the arXiv source, normalized into the
-    same ``parsed/<stem>/`` layout the rest of the app expects) on success,
-    or ``None`` when the paper has no downloadable arXiv source.
-    """
     target = Path(parse_dir).expanduser().resolve()
     paper_id = str(arxiv_id or '').strip().rstrip('/')
     if not paper_id:

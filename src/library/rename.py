@@ -19,16 +19,10 @@ WINDOWS_RESERVED = {
     *(f'lpt{i}' for i in range(1, 10)),
 }
 
-# Windows 资源管理器 / PDF 阅读器等外壳组件按 260 字符的经典路径上限工作（260 含终止符，
-# 实际可用 259）；系统长路径开关与 Python 的 \\?\ 支持并不能让它们打开超长路径。
-# 用户会从资源管理器直接打开的最深产物是文件夹内的 PDF（/<base>/<base>.pdf），
-# 因此预算只约束 PDF 路径；notes/translations/parsed 等由 workknacks 自身读写
-# （Python 支持长路径、LaTeX 以相对路径在子目录编译、OneDrive 上限 400），不再额外收紧。
-# 文件夹重名冲突时名后会追加“ (N)”，预算需为其预留 2×冲突后缀的长度。
 WINDOWS_SHELL_PATH_LIMIT = 260
 _PDF_SUFFIX_LEN = len('/') + len('.pdf')
-_CONFLICT_SUFFIX_LEN = 4  # “ (2)” 常见冲突后缀
-_PATH_SAFETY_MARGIN = 2   # 260 含终止符的尾部缓冲
+_CONFLICT_SUFFIX_LEN = 4
+_PATH_SAFETY_MARGIN = 2
 
 
 @dataclass(slots=True)

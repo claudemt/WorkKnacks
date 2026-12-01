@@ -72,7 +72,6 @@ class MetadataFetcher:
         self.user_agent = user_agent
         self.cache_dir = Path(cache_dir).expanduser().resolve() if cache_dir else None
         self.cache_max_age_seconds = max(1, int(cache_max_age_days)) * 86400
-        # 网络失败短路：任一请求连接失败即视为离线，跳过后续注册源检索，避免断网时每篇卡顿。
         self._net_failed = False
 
     def fetch(self, pdf_path: str | Path, allow_local_parse: bool = True) -> FetchResult:
@@ -94,8 +93,6 @@ class MetadataFetcher:
                 entry.arxiv_id = entry.arxiv_id or arxiv_id
                 return self._finalize_result(result, entry, 'arXiv', identifiers_text, path)
 
-        # 注册源解析：有 DOI 先精确查 Crossref/OpenAlex，取权威作者/期刊/年卷期。
-        # 断网（_net_failed）时跳过所有注册源，直接走本地，避免每篇卡顿。
         if doi and not self._net_failed:
             reg_entry = self.crossref_by_doi(doi)
             reg_source = 'Crossref'
@@ -113,8 +110,6 @@ class MetadataFetcher:
             )
             if cn_entry is not None and cn_entry.title:
                 if not self._net_failed:
-                    # 网络回填：中文优先 OpenAlex（更可能命中）；命中后合并填空而非替换，
-                    # 保留文件名解析出的准确标题/作者。断网（_net_failed）时静默跳过。
                     authors = [c.family or c.given for c in cn_entry.creators]
                     fuzzy = self.openalex_search(cn_entry.title, authors)
                     fuzzy_source = 'OpenAlex'
@@ -244,14 +239,12 @@ class MetadataFetcher:
                 return entry
         except Exception:
             pass
-        # export API 不可达（406/超时等）时依次回退：abs 页面 meta 标签 → Semantic Scholar。
         entry = self._arxiv_from_abs_page(arxiv_id)
         if entry:
             return entry
         return self._arxiv_from_semantic_scholar(arxiv_id)
 
     def _arxiv_from_abs_page(self, arxiv_id: str) -> LibraryEntry | None:
-        """从 arxiv.org/abs/<id> 页面的 citation meta 标签提取元数据（export API 被拒时可用）。"""
         url = f'https://arxiv.org/abs/{urllib.parse.quote(arxiv_id)}'
         try:
             html = self._request_text(url)
@@ -281,7 +274,6 @@ class MetadataFetcher:
         )
 
     def _arxiv_from_semantic_scholar(self, arxiv_id: str) -> LibraryEntry | None:
-        """Semantic Scholar arXiv 端点（export API 与 abs 页均失败时的最后后备）。"""
         url = ('https://api.semanticscholar.org/graph/v1/paper/arXiv:'
                + urllib.parse.quote(arxiv_id)
                + '?fields=title,authors,year,externalIds,venue,abstract,publicationDate')
@@ -423,14 +415,12 @@ def extract_pdf_text(path: str | Path, max_pages: int = 3) -> str:
 
 
 def _is_letter_spaced_header(text: str) -> bool:
-    """短的全大写、高空格比文本，通常是期刊页眉/卷标（如 'P LAN ETARY SCI EN C E'）。"""
     if not text.isupper() or len(text) < 8:
         return False
     return text.count(' ') / max(1, len(text)) > 0.25
 
 
 def _is_aux_header_line(text: str) -> bool:
-    """arXiv 页边水印/DOI/邮箱等辅助行，不参与标题与作者识别。"""
     stripped = str(text or '').strip()
     if not stripped:
         return True
@@ -464,8 +454,6 @@ def extract_pdf_frontmatter(path: str | Path) -> str:
                     continue
                 max_size = max((float(span.get('size') or 0) for span in spans), default=0.0)
                 bx0, by0, bx1, by1 = (float(v) for v in block.get('bbox', (0, 0, 0, 0)))
-                # 竖排/旋转文本（如 arXiv 页边水印，bbox 高远大于宽）与 arXiv/DOI/邮箱行
-                # 只作页眉脚注，不应参与标题/作者候选。
                 if bx1 - bx0 > 0 and by1 - by0 > (bx1 - bx0) * 1.5:
                     continue
                 if _is_aux_header_line(text):
@@ -491,13 +479,9 @@ def extract_pdf_frontmatter(path: str | Path) -> str:
 
     abstract_y = min((l['y0'] for l in flines if re.search(r'(?i)^abstract\s*(?:[|:—-]|$)', l['text'])), default=10_000.0)
 
-    # 标题：按行 + 同字号连续行构成标题块，取顶部区域字号最大者。
-    # 页眉（如期刊名 'P LAN ETARY SCI EN C E'）字号通常较小、全大写，被 size/全大写/字母间距规则剔除。
-    # 上界放宽到 200：书封/书名页大标题可达 100pt（如 Springer 封面），不能被 36 上限误杀。
     runs: list[dict] = []
     for l in flines:
         text = l['text'].strip()
-        # 长度下界 4：书封大标题常被拆成短单词行（'Quantum' / 'Optics'），8 会误杀。
         if not (4 <= len(text) <= 350 and 1 <= len(text.split()) <= 40):
             continue
         if l['y0'] >= abstract_y:
@@ -522,7 +506,6 @@ def extract_pdf_frontmatter(path: str | Path) -> str:
     title_run = max(runs, key=lambda r: (r['size'], -r['y0']))
     title = ' '.join(title_run['text'].split())
     title_y0, title_y1 = title_run['y0'], title_run['y1']
-    # 作者候选：标题块上下 300pt 内、且不与标题块 y 区间重叠（书封上作者常在书名上方）。
     author_candidates = [
         b for b in blocks
         if title_y0 - 300 <= b['y0'] < abstract_y
@@ -542,7 +525,6 @@ def extract_pdf_frontmatter(path: str | Path) -> str:
     month_years = re.findall(r'(?i)\b(?:([0-9]{1,2})\s+)?(?:' + _months + r')\s+((?:19|20)\d{2})\b', all_text)
     year = ''
     if month_years:
-        # 优先带日期的完整日期（如 28 April 2023 = 出版日）；否则取最大年份。
         dated = [int(y) for d, y in month_years if d]
         if dated:
             year = str(max(dated))
@@ -562,36 +544,23 @@ def _clean_pdf_author_line(value: str) -> str:
     text = _normalize_pdf_unicode(value)
     text = re.sub(r'[✉†‡§*]+', ' ', text)
     text = re.sub(r'(?<=\D)\s+\d+(?=\s|$)', ' ', text)
-    text = re.sub(r'(?<=[A-Za-z])\d+', '', text)  # 姓名后紧跟的上下标/单位序号：Qin1 → Qin
-    text = re.sub(r',\s*\d+', ' ', text)           # 序号与逗号粘连：Wu1,3 → Wu
-    text = re.sub(r'\b\d+\b', ' ', text)           # 兜底：任何残留的孤立数字
+    text = re.sub(r'(?<=[A-Za-z])\d+', '', text)
+    text = re.sub(r',\s*\d+', ' ', text)
+    text = re.sub(r'\b\d+\b', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip(' ,;')
     return text
 
 
 def _clean_author_markers(value: str) -> str:
-    """去掉作者行中的上标编号/脚注标记，保留人名序列。
-
-    处理 arXiv 与期刊常见写法：'A. Becker,1, 2, ∗ G. M. Koutentakis,3, † and P. Schmelcher1, 2, ‡'
-    → 'A. Becker, G. M. Koutentakis and P. Schmelcher'，供后续按逗号/and 拆分。
-    """
     text = _normalize_pdf_unicode(value)
     text = re.sub(r'[∗†‡§*#✉]+', ' ', text)
-    text = re.sub(r',\s*\d+(?:\s*,\s*\d+)*\s*', ' ', text)   # ,1, 2, → 空格
-    text = re.sub(r'(?<=[A-Za-z])\s+\d+(?=[,\s]|$)', ' ', text)  # Schmelcher 1, → Schmelcher
-    text = re.sub(r'\b\d+\b', ' ', text)                     # 兜底孤立数字
+    text = re.sub(r',\s*\d+(?:\s*,\s*\d+)*\s*', ' ', text)
+    text = re.sub(r'(?<=[A-Za-z])\s+\d+(?=[,\s]|$)', ' ', text)
+    text = re.sub(r'\b\d+\b', ' ', text)
     return re.sub(r'\s+', ' ', text).strip(' ,;')
 
 
 def _split_author_names(text: str) -> list[str]:
-    """拆分作者行：标准分隔符 → 『缩写+姓』序列 → 『缩写/全名+缩写+姓』混合。
-
-    覆盖三类常见写法：
-    - 'A. Becker, G. M. Koutentakis and P. Schmelcher'（逗号/and）
-    - 'C. Kealhofer W. Schneider D. Ehberger'（无分隔符的缩写+姓序列）
-    - 'D. F. Walls Gerard J. Milburn'（全名与缩写混合、无分隔符）
-    仅在能够完整覆盖整行时才按空格拆分，避免把正文误拆。
-    """
     value = re.sub(r'\s+', ' ', str(text or '')).strip()
     if not value:
         return []
@@ -599,7 +568,6 @@ def _split_author_names(text: str) -> list[str]:
     if len(names) >= 2:
         return names
 
-    # 模式 2：整行由『缩写+姓』重复组成（'C. Kealhofer W. Schneider D. Ehberger'）
     parts = re.findall(r'\b(?:[A-Z]\.\s*)+(?:[A-Z][a-zA-Z-]+)\b', value)
     if len(parts) >= 2:
         joined = ''.join(re.sub(r'[\s.,]', '', p) for p in parts).lower()
@@ -607,7 +575,6 @@ def _split_author_names(text: str) -> list[str]:
         if joined == plain:
             return [re.sub(r'\s+', ' ', p).strip(' ,.') for p in parts]
 
-    # 模式 3：缩写与全名混合（'D. F. Walls Gerard J. Milburn'）
     tokens = re.findall(r'[A-Z]\.|[A-Z][a-zA-Z-]+', value)
     if len(tokens) >= 3:
         plain = re.sub(r'[\s.,]', '', value).lower()
@@ -619,7 +586,6 @@ def _split_author_names(text: str) -> list[str]:
         for token in tokens:
             is_abbr = token.endswith('.')
             if cur and not cur[-1].endswith('.'):
-                # 上一个 token 是全名/姓；后跟缩写则继续（given 部分），否则收尾开新作者
                 if is_abbr:
                     cur.append(token)
                 else:
@@ -638,28 +604,20 @@ def metadata_from_markdown(markdown: str, filename: str = '') -> LibraryEntry:
 
 
 def _strip_latex_cmds(text: str) -> str:
-    """去掉 LaTeX 命令/花括号/注释并折叠空白，保留正文文本。不裁剪前言。"""
-    text = re.sub(r'(?m)%.*$', '', text)                       # LaTeX 注释
-    text = re.sub(r'\\(?:[a-zA-Z]+)\*?(?:\[[^\]]*\])?', ' ', text)  # \cmd / \cmd[opt]
+    text = re.sub(r'(?m)%.*$', '', text)
+    text = re.sub(r'\\(?:[a-zA-Z]+)\*?(?:\[[^\]]*\])?', ' ', text)
     text = text.replace('{', ' ').replace('}', ' ')
     text = text.replace('\\', ' ')
     return re.sub(r'\s+', ' ', text).strip()
 
 
 def _latex_body(tex: str) -> str:
-    """裁剪掉 LaTeX 前言（\begin{document} 之前），便于行扫描标题。"""
     i = str(tex or '').find(r'\begin{document}')
     body = str(tex or '')[i:] if i != -1 else str(tex or '')
     return _strip_latex_cmds(body)
 
 
 def metadata_from_latex(latex: str, filename: str = '') -> LibraryEntry:
-    r"""从 MinerU 的 LaTeX OCR 输出提取元信息。
-
-    之前直接把 .tex 当 markdown 喂给 metadata_from_markdown，导致前言第一行
-    「% This LaTeX document needs to be compiled with XeLaTeX.」被当标题。这里
-    优先读 title / author / date 宏；缺省时裁掉前言交给行扫描。
-    """
     tex = str(latex or '')
     entry = metadata_from_text(_latex_body(tex), filename=filename)
 
@@ -684,7 +642,6 @@ def metadata_from_latex(latex: str, filename: str = '') -> LibraryEntry:
 
 
 def _parse_ocr_output(text: str, filename: str = '') -> LibraryEntry:
-    """按内容自动分发：LaTeX 源（MinerU 默认输出）→ metadata_from_latex，否则按 markdown。"""
     t = (str(text or '') or '').lstrip()
     if (t.startswith('%') or t.startswith('\\')
             or '\\documentclass' in t or '\\begin{document}' in t):
@@ -732,14 +689,11 @@ def metadata_from_text(text: str, filename: str = '') -> LibraryEntry:
                 break
             if len(raw) > 600:
                 continue
-            # arXiv/期刊作者行常带上标编号与脚注标记（如 'A. Becker,1, 2, ∗ G. M. Koutentakis,3'），
-            # 清洗后仍残留数字（年份/DOI 等）才跳过。
             clean = _clean_author_markers(raw)
             if not clean or re.search(r'\d', clean):
                 continue
             names = _split_author_names(clean)
             names = [name.strip(' ,') for name in names if name.strip(' ,')]
-            # "Family, Given" 单作者被误拆成两人
             if len(names) == 2 and all(' ' not in n for n in names):
                 names = [clean]
             names = [name for name in names if 2 <= len(name) <= 80]
@@ -844,5 +798,3 @@ def _adapt_arxiv(xml_text: str) -> LibraryEntry | None:
         language='en',
         url=url,
     )
-
-

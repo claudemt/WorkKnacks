@@ -5,12 +5,9 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any
 
-_CJK = r'一-鿿'
 _CJK_NUM = '一二三四五六七八九十'
 _TRAIL_QUOTE = r'[》」』]*'
 
-# 分卷标记统一取「标题尾部」的成对/明确后缀，避免误伤正文里的单字“上下”。
-# 每个模式捕获两组：base（去标记正题）、marker（原始标记）。
 _MARKER_PATTERNS = [
     re.compile(rf'^(?P<base>.+?)\s*(?P<marker>[（(](?:上|中|下|续|续一|续二|续三|[{_CJK_NUM}])[)）]){_TRAIL_QUOTE}$'),
     re.compile(rf'^(?P<base>.+?)\s*(?P<marker>上册|中册|下册|上篇|中篇|下篇){_TRAIL_QUOTE}$'),
@@ -42,7 +39,7 @@ def _clean_text(value: Any) -> str:
 
 def _order_for(marker: str) -> int | None:
     m = str(marker).strip()
-    m = m.strip('（()）')  # 括号标记去掉分隔符再判序
+    m = m.strip('（()）')
     if not m:
         return None
     if m.startswith('第') and len(m) >= 3 and m[-1] in '卷辑':
@@ -84,7 +81,6 @@ def _norm(value: str) -> str:
 
 
 def is_part_of(candidate_text: Any, parent_title: Any) -> bool:
-    """candidate 是否与 parent 属于同一部作品的分卷（两者去分卷标记后的正题一致/高相似）。"""
     candidate_base = strip_part_markers(candidate_text)
     parent_base = strip_part_markers(parent_title)
     if not candidate_base or not parent_base:

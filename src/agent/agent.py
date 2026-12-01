@@ -397,15 +397,6 @@ def _fallback_ai_title(output: str, hint: str) -> str:
 
 
 def _overlay_effective_skills(root: Path, shadow: Path) -> int:
-    """Mount the live, precedence-resolved skills into the shadow's ``skills/``.
-
-    The agent works inside ``shadow`` and reads skills by the relative path
-    ``skills/<name>/SKILL.md``. ``_build_shadow`` already copies the bundled
-    ``skills/``; this overlays project-local and user-global skills on top so the
-    effective set (project > global > bundled) is always what the agent sees.
-    Because it re-copies from disk on every run, edits made to ``skills/`` are
-    picked up on the next run — nothing is baked into the prompt.
-    """
     written = 0
     for spec in native_root_skills(root):
         source = spec.directory
@@ -516,7 +507,6 @@ def _safe_target(root: Path, relative: str) -> Path:
     if is_sensitive_project_path(target, root):
         raise ValueError(f'Agent 不允许写入敏感/内部路径：{relative}')
     if target.suffix.lower() == '.pdf':
-        # 底线：AI 只编辑文本产物，绝不写 PDF，防止误覆盖导致论文损坏。
         raise ValueError(f'Agent 不允许修改 PDF 文件：{relative}')
     return target
 

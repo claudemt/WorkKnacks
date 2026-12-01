@@ -155,13 +155,6 @@ class ConfigDialog(tk.Toplevel):
         removed = sum(_wipe_dir(directory) for directory in targets)
         messagebox.showinfo('清理缓存', f'已清理 {removed} 个文件。', parent=self)
 
-    def _add_field(self, parent, row: int, key: str, label: str, *, secret: bool = False, default: str = ''):
-        ttk.Label(parent, text=label).grid(row=row, column=0, sticky=tk.W, padx=(0, 10), pady=4)
-        entry = ttk.Entry(parent, show='•' if secret else '')
-        entry.grid(row=row, column=1, sticky=tk.EW, pady=4)
-        entry.insert(0, config.get(key, default))
-        self._entries[key] = entry
-
     def _show_translation_fields(self):
         for child in self.translation_fields.winfo_children():
             child.destroy()

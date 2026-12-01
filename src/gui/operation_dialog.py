@@ -138,7 +138,7 @@ class OperationDialog(tk.Toplevel):
                     None,
                 )
             except Exception:
-                pass  # 快照失败不阻塞翻译
+                pass
             outputs = []
             target_lang = TARGET_LANGS.get(self.lang_display_var.get(), 'zh-Hans')
             result = translate_document(

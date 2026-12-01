@@ -1,13 +1,3 @@
-#!/usr/bin/env python3
-"""整库中文文献识别覆盖率评估（ScienceMetaBench 式闭环）。
-
-用法:
-    python src/eval_cn.py "E:\\...\\文献集"
-    python src/eval_cn.py "E:\\...\\文献集" --json out.json
-
-对目录下每个 PDF 跑 extract_cn_metadata，输出逐篇覆盖表 + 汇总（标题/作者/年份/
-卷期/单位/期刊/文章编号 的覆盖率），并用文本层是否为空的判定标记扫描件。
-"""
 from __future__ import annotations
 
 import argparse
@@ -19,13 +9,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import pymupdf as fitz  # noqa: E402
+import pymupdf as fitz
 
-from src.library.cn_meta import extract_cn_metadata  # noqa: E402
+from src.library.cn_meta import extract_cn_metadata
 
 
 def _probe_openalex(timeout: int = 10) -> str:
-    """一次轻量 OpenAlex 连通性探测（判断本机能否用 OpenAlex 回填）。"""
     import ssl
     import urllib.request
     try:
@@ -34,7 +23,7 @@ def _probe_openalex(timeout: int = 10) -> str:
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 WorkKnacks/3.0'})
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
             return f'可达 (HTTP {r.status})'
-    except urllib.error.HTTPError as e:  # noqa: F821
+    except urllib.error.HTTPError as e:
         return f'HTTP {e.code}（限流/需稍后重试）'
     except Exception as e:
         return f'不可达（{type(e).__name__}）'
@@ -93,7 +82,6 @@ def _run(pdf: Path) -> dict:
 
 
 def _run_enriched(pdf: Path, fetcher) -> dict:
-    """走网络回填（MetadataFetcher.fetch）：本地解析 + OpenAlex/Crossref 合并填空。"""
     res = fetcher.fetch(pdf)
     scanned = not _has_text_layer(pdf)
     row: dict = {'file': pdf.stem, 'scanned': scanned, 'source': res.source}
@@ -133,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.enrich:
-        from src.library.fetch import MetadataFetcher  # noqa: E402
+        from src.library.fetch import MetadataFetcher
         print('OpenAlex 连通性:', _probe_openalex(), '\n')
         fetcher = MetadataFetcher()
         rows = [_run_enriched(p, fetcher) for p in pdfs]
@@ -156,7 +144,6 @@ def main(argv: list[str] | None = None) -> int:
     else:
         rows = [_run(p) for p in pdfs]
 
-        # 逐篇表
         print(f'共 {len(pdfs)} 个 PDF\n')
         hdr = f"{'文件':<26}{'扫描':<4}{'标题':<16}{'作者':<14}{'年':<6}{'卷/期':<6}{'期刊':<10}{'单位':<18}{'文章编号':<22}"
         print(hdr)
@@ -168,7 +155,6 @@ def main(argv: list[str] | None = None) -> int:
                   f"{r['year'][:4]:<6}{r['vol_issue']:<6}{r['journal'][:8]:<10}"
                   f"{r['affiliation'][:16]:<18}{r['article_no'][:20]:<22}")
 
-        # 覆盖率汇总（扫描件不计入正文类字段）
         print('\n覆盖率（标题/年份含扫描件；作者/卷期/单位/期刊/文章编号仅算有文本层者）')
         total = len(rows)
         for key, label in FIELDS:

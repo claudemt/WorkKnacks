@@ -9,8 +9,6 @@ from typing import Any
 from .entry import Creator, LibraryEntry
 
 _CJK_RE = re.compile(r'[一-鿿]')
-# 注意：Python3 的 \w/\b 是 Unicode 感知，汉字也算"词字符"，故 \b 在「于2005年」两侧失效。
-# 用「前后非数字」的环视代替 \b，才能匹配紧邻中文的年份。
 _YEAR_RE = re.compile(r'(?<![0-9])(?:19|20)\d{2}(?![0-9])')
 _JOURNAL_HEADER_RE = re.compile(r'(?i)\bVol[.．]?\s*\d+\s*[,，]?\s*(?:No[.．]?\s*\d+\b|\b\d{1,3}$)|^\s*\d{4}\s*Vol')
 _SENTENCE_END = re.compile(r'[。；，、！？：]$')
@@ -41,7 +39,7 @@ def _is_plausible_title(text: Any, min_cjk: int = 3) -> bool:
         return False
     if _JOURNAL_HEADER_RE.search(t):
         return False
-    if re.search(r'(?:19|20)\d{2}\s*年\s*第?\s*\d+\s*期', t):  # CNKI 页眉「刊名 2025年第5期」
+    if re.search(r'(?:19|20)\d{2}\s*年\s*第?\s*\d+\s*期', t):
         return False
     if re.fullmatch(r'[\d\s.,;:()\-—_~～\[\]]+', t):
         return False
@@ -68,10 +66,6 @@ _DATA_DIR = Path(__file__).resolve().parent / 'data'
 
 
 def _load_surnames() -> tuple[frozenset[str], frozenset[str]]:
-    """从 data/cn_surnames.txt 加载姓氏：1 字→单姓，2 字→复姓。
-
-    文件缺失或为空时回退到内嵌核心姓，保证功能不空。文件不在运行时依赖。
-    """
     single: set[str] = set()
     double: set[str] = set()
     try:
@@ -103,12 +97,6 @@ _PERSON_FORBIDDEN = re.compile(r'[0-9A-Za-z《》“”、，。]')
 
 
 def _looks_like_person_name(seg: Any) -> bool:
-    """文件名里「作者 - 」开头的段是否更像人名而非标题片段。
-
-    用「姓 + 长度 + 无结构性词」三条件，区分 李浩/马国馨 这类真名
-    与 规划北京/梁陈方案新考 这类标题片段，避免把标题误当作者。
-    支持顿号分隔的多作者段（张三、李四）：每一子段都必须像人名。
-    """
     s = _clean_text(seg)
     if not s or _PERSON_BLOCK_RE.search(s):
         return False
@@ -143,7 +131,6 @@ def parse_cn_filename(stem: Any) -> dict[str, Any]:
             None,
         )
         if yi is not None:
-            # 有年份：年份前的段都是作者，年份后才是标题（应用内规范 author - year - title）
             meta['year'] = int(segs[yi])
             seen: set[str] = set()
             author_raw = []
@@ -151,7 +138,6 @@ def parse_cn_filename(stem: Any) -> dict[str, Any]:
                 author_raw.extend(_split_authors(a))
             meta['authors'] = [a for a in author_raw if not (a in seen or seen.add(a))]
             title = segs[yi + 1:]
-            # 剥掉标题开头与年份重复的年份段（2003 - 2003 - 城记 → 城记）
             while (title and re.fullmatch(r'(?:19|20)\d{2}', title[0])
                    and int(title[0]) == meta['year']):
                 title = title[1:]
@@ -159,7 +145,6 @@ def parse_cn_filename(stem: Any) -> dict[str, Any]:
             if _is_plausible_title(title_str, 2):
                 meta['title'] = title_str
         else:
-            # 无年份：只剥开头的“人名”段为作者（人名启发式，避免吞标题片段如“规划北京”）
             authors: list[str] = []
             i = 0
             while i < len(segs) and _looks_like_person_name(segs[i]):
@@ -216,11 +201,6 @@ def _collect_blocks(path: Path) -> tuple[list[dict[str, Any]], float]:
 
 
 def _collect_lines(path: Path) -> tuple[list[dict[str, Any]], float]:
-    """按「行」聚合第 1 页文本（版面驱动）。
-
-    借鉴 PDF-Extract-Kit / PaddleX 的版面思想：标题/作者/摘要按「行 + 字号」定位，
-    而非对合并后的 block 跑正则。每行记录 文本 / 主导字号 / 包围盒。跨行同段由调用方拼接。
-    """
     try:
         import pymupdf as fitz
     except ImportError:
@@ -294,7 +274,6 @@ _RECEIVED_DATE_RE = re.compile(r'收稿日期[：:]?\s*((?:19|20)\d{2}[-/年.]\d
 
 
 def _extract_cn_identifiers(meta: dict[str, Any], head: str) -> None:
-    """识别中文期刊首页的文献标识码：文章编号 / 中图分类号 / 收稿日期 / DOI / ISBN。"""
     m = _ARTICLE_NO_LABEL_RE.search(head)
     if m:
         meta['article_no'] = m.group(1).strip(' .）).-–—')
@@ -319,17 +298,11 @@ def _extract_cn_identifiers(meta: dict[str, Any], head: str) -> None:
 
 
 def _split_authors(text: str) -> list[str]:
-    """把作者段按 顿号/逗号/空格/"和" 拆成多个作者。
-
-    中文文件名/首页常用「张三、李四」「许皓 李百浩」「许皓和李百浩」表示多作者。
-    「和」与「空格」仅在两侧/各段都像人名时才拆，避免误拆标题里的「和」与双字名。
-    """
     parts: list[str] = []
     for tok in re.split(r'[、，]', text):
         tok = tok.strip()
         if not tok:
             continue
-        # 空格分隔的多作者（许皓 李百浩）：仅当各段都像人名才拆
         sub_toks = [s for s in tok.split() if s]
         if len(sub_toks) >= 2 and all(_looks_like_person_name(s) for s in sub_toks):
             parts.extend(sub_toks)
@@ -344,12 +317,6 @@ def _split_authors(text: str) -> list[str]:
 
 
 def _extract_cn_authors(blocks: list[dict[str, Any]], title_block: dict[str, Any], page_h: float) -> list[str]:
-    """标题正下方作者行的稳健抽取：只接受「纯中文短行 + 姓氏启发式」。
-
-    支持 顿号/逗号/空格/和 分隔的多作者，容忍上标脚注（许皓1,2 → 许皓）。
-    拒斥：含句末标点、含拉丁字母（期刊名/单位/邮箱）、以「——」开头的副标题、
-    摘要/关键词等噪声行。
-    """
     band = title_block['y1'] + page_h * 0.24
     below = sorted(
         (b for b in blocks if b['y0'] > title_block['y1'] and b['y0'] <= band),
@@ -359,43 +326,35 @@ def _extract_cn_authors(blocks: list[dict[str, Any]], title_block: dict[str, Any
         text = _clean_text(b['text'])
         if not text or _cjk_count(text) < 2:
             continue
-        # 作者行不含书名号/引号/句末标点/噪声词
         if _NOISE_WORDS.search(text) or re.search(r'[。；！？《》“”]', text):
             continue
         if text.lstrip().startswith('——'):
             continue
-        # 去掉装饰符（■ 等）再取开头的连续中文段；作者行常附英文转写（「许皓 李百浩XU Hao」），
-        # 故长度门只作用于中文段，不作用于整行。
         text = re.sub(r'^[■●◆▣□○·★☆※]+', '', text).strip()
         m = re.match(r'^[一-鿿、，和\s]+', text)
         author_part = m.group(0).strip() if m else ''
         if _cjk_count(author_part) < 2 or len(author_part) > 26:
             continue
         names = _split_authors(author_part)
-        # 去掉每个名字尾部上标脚注（许皓1,2 → 许皓）
         names = [re.sub(r'[（(]?[\d,，、\s\-]+[)）]?$', '', n).strip(' ,，、') for n in names]
         names = [n for n in names if _cjk_count(n) >= 2]
         if not names:
             continue
-        # 作者行应「全部」都像人名，才能整体采纳（防止正文片段被切进来）
         valid = [_looks_like_person_name(n) for n in names]
         if all(valid):
             return names
-        # 单作者回退：整行是一个 2-6 字人名且首字为常见姓
         if len(names) == 1 and 2 <= len(names[0]) <= 6:
             if names[0][:2] in _DOUBLE_SURNAMES or names[0][0] in _SINGLE_SURNAMES:
                 return names
     return []
 
 
-# 中文期刊卷期/页码：卷/期成对出现才采纳，降低把正文数字误当卷期的风险。
 _VOL_ISSUE_RE = re.compile(r'(?:(?:第)?(\d{1,3})\s*卷\s*[,，、]?\s*第?\s*(\d{1,3})\s*期)')
 _ISSUE_VOL_RE = re.compile(r'第\s*(\d{1,3})\s*期\s*[,，、]?\s*(?:第)?(\d{1,3})\s*卷')
 _PAGE_RANGE_RE = re.compile(r'(?:页码\s*[:：]?|页\s*码\s*[:：]?|pp\.?|pages?)\s*[:：]?\s*(\d{1,4})\s*[-–—]\s*(\d{1,4})(?:\s*页)?')
 
 
 def _extract_cn_vol_issue(meta: dict[str, Any], wide: str) -> None:
-    """中文期刊「第49卷 第5期 / 第5期 第49卷 / 页码 123-128」抽取（卷期需成对）。"""
     m = _VOL_ISSUE_RE.search(wide)
     m2 = _ISSUE_VOL_RE.search(wide)
     if m:
@@ -420,10 +379,6 @@ _JOURNAL_LABELS = {'摘要', '关键词', '引言', '参考文献', '作者简�
 
 
 def _extract_cn_journal(meta: dict[str, Any], lines: list[dict[str, Any]]) -> None:
-    """CNKI 页眉/页脚条中的刊名：刊名通常与「第X卷 第X期 / Vol.X No.Y」同行或紧邻。
-
-    只在与卷期条相邻（±18px）的纯中文短行里找，降低把章节标题/正文误当刊名的风险。
-    """
     anchor_y = None
     for ln in lines:
         if _VOL_ISSUE_MARK_RE.search(ln['text']):
@@ -449,11 +404,6 @@ _AFFIL_BIOSEG_RE = re.compile(r'(?<!作者)([一-鿿A-Za-z（）()]{4,40}(?:大�
 
 
 def _extract_cn_affiliation(lines: list[dict[str, Any]], title_y1: float, page_h: float) -> str:
-    """作者行下方单位行。两级尽力：
-    1) 顶部作者带里的（单位 城市 邮编）括号行；
-    2) 页脚「作者(简介)：X，单位，职务」行里含 大学/学院/研究院 的分段。
-    """
-    # 优先：作者带内的括号单位行
     for ln in lines:
         if ln['y0'] <= title_y1:
             continue
@@ -463,7 +413,6 @@ def _extract_cn_affiliation(lines: list[dict[str, Any]], title_y1: float, page_h
         m = _AFFIL_PAREN_RE.match(text)
         if m and _AFFIL_KEY_RE.search(m.group(1)):
             return m.group(1).strip()
-    # 兜底：整页「作者(简介)：」脚注行里的机构分段
     for ln in lines:
         text = _clean_text(ln['text'])
         if not re.match(r'^作者(简介)?\s*[:：]', text):
@@ -475,7 +424,6 @@ def _extract_cn_affiliation(lines: list[dict[str, Any]], title_y1: float, page_h
 
 
 def _join_title_lines(lines: list[dict[str, Any]], anchor: dict[str, Any]) -> tuple[str, float]:
-    """标题跨行拼接：与锚行字号相近、紧邻其下的行视为标题续行。返回 (拼接文本, 底 y1)。"""
     parts = [_clean_text(anchor['text'])]
     y1 = anchor['y1']
     base = anchor['size']
@@ -501,12 +449,10 @@ def _extract_cn_frontmatter(path: Path) -> dict[str, Any]:
         'article_no': '', 'clc': '', 'doi': '', 'received_date': '', 'isbn': '',
         'page_start': '', 'page_end': '', 'affiliation': '',
     }
-    # 版面驱动：按「行 + 字号」定位，而非对合并后的 block 跑正则
     lines, page_h = _collect_lines(path)
     if not lines:
         return meta
 
-    # 旋转扫描件（逐字竖排）走老路径
     blocks, _ = _collect_blocks(path)
     single = [b for b in blocks if len(b['text']) == 1 and _cjk_count(b['text']) == 1]
     if len(single) >= 6:
@@ -521,7 +467,6 @@ def _extract_cn_frontmatter(path: Path) -> dict[str, Any]:
             meta['year'] = candidate
             break
 
-    # 卷期/页码常出现在页眉/页脚（running head），扫整页而非仅前几行
     wide = ' '.join(ln['text'] for ln in lines)
     vol = re.search(r'(?i)\b(?:19|20)\d{2}\s*Vol[.．]?\s*(\d+)\s*[,，]?\s*(?:No[.．]?\s*(\d+))?', wide)
     if vol:
@@ -538,7 +483,6 @@ def _extract_cn_frontmatter(path: Path) -> dict[str, Any]:
         anchor = max(title_lines, key=lambda ln: (ln['size'], -ln['y0']))
         joined, title_y1 = _join_title_lines(lines, anchor)
         meta['title'] = joined
-        # 同一标题被重复两遍时（部分版式把标题拆成两行同文）取半
         half = len(meta['title']) // 2
         if half >= 4 and meta['title'][:half] == meta['title'][half:half + half]:
             meta['title'] = meta['title'][:half]
@@ -590,7 +534,6 @@ def extract_cn_metadata(
     entry.creators = [Creator(family=name) for name in authors if name]
     entry.year = fn.get('year') or fm.get('year') or _year_from_text(text, title)
     if not entry.year:
-        # 兜底：文章编号里的（YYYY）即年份，如 1000-3363(2019)05-01
         _am = re.search(r'[（(](20\d{2})[)）]', fm.get('article_no') or '')
         if _am:
             entry.year = int(_am.group(1))

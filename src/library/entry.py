@@ -256,8 +256,6 @@ def normalize_arxiv(value: str | None) -> str:
     return text
 
 
-
-
 def _clean_list(values: Iterable[Any] | None) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []

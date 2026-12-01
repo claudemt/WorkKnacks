@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
 from .project_paths import ProjectPaths
+from .runtime import now_stamp
 
 
 WORK_DIR_NAME = '.workknacks'
@@ -16,10 +16,6 @@ DOCUMENT_EXTENSIONS = {
     '.ppt', '.pptx', '.xls', '.xlsx', '.csv', '.json', '.png', '.jpg',
     '.jpeg', '.webp', '.mp3', '.wav', '.m4a', '.mp4', '.mkv', '.mov',
 }
-
-
-def _now() -> str:
-    return datetime.now().isoformat(timespec='seconds')
 
 
 class ProjectWorkspace:
@@ -60,7 +56,7 @@ class ProjectWorkspace:
         if int(data.get('version') or 0) != 3:
             return self._new_state()
         data.setdefault('project_path', str(self.root))
-        data.setdefault('updated_at', _now())
+        data.setdefault('updated_at', now_stamp())
         data.setdefault('files', {})
         return data
 
@@ -68,14 +64,14 @@ class ProjectWorkspace:
         return {
             'version': 3,
             'project_path': str(self.root),
-            'updated_at': _now(),
+            'updated_at': now_stamp(),
             'files': {},
         }
 
     def save(self) -> None:
         self.ensure_dir()
         self.state['project_path'] = str(self.root)
-        self.state['updated_at'] = _now()
+        self.state['updated_at'] = now_stamp()
         temp_path = self.state_path.with_suffix('.tmp')
         temp_path.write_text(
             json.dumps(self.state, ensure_ascii=False, indent=2),
@@ -170,7 +166,7 @@ class ProjectWorkspace:
             'status': status,
             'outputs': [str(item) for item in outputs if item],
             'message': message,
-            'updated_at': _now(),
+            'updated_at': now_stamp(),
         }
         self.save()
 
