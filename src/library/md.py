@@ -331,6 +331,105 @@ def _normalize_atx_headings(text: str) -> str:
     return "\n".join(out)
 
 
+_QUOTE_OPEN_AFTER = "（(【[「『“‘"
+_QUOTE_CLOSE_BEFORE = "，。、；：？！）)】]」』”’,.;:!?…—"
+_BLOCK_END = re.compile(
+    r"</(?:p|li|td|th|dd|dt|div|blockquote|figcaption|h[1-6]|tr|table|ul|ol|pre)\s*>", re.I
+)
+
+
+def _pair_quotes(text: str, opening: bool) -> tuple[str, bool]:
+    """把一段文字里的 ASCII 直引号配成中文弯引号：前一个开、后一个关。"""
+    chars = list(text)
+    for i, ch in enumerate(chars):
+        if ch != '"':
+            continue
+        prev = text[i - 1] if i else ""
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        if prev and prev in _QUOTE_OPEN_AFTER:
+            is_open = True
+        elif nxt and nxt in _QUOTE_CLOSE_BEFORE:
+            is_open = False
+        elif not prev or prev.isspace():
+            is_open = True
+        elif not nxt or nxt.isspace():
+            is_open = False
+        else:
+            is_open = opening           # 中文里引号两边都是汉字，只能靠前后配对来判
+        chars[i] = '<span class="cq">“</span>' if is_open else '<span class="cq">”</span>'
+        opening = not is_open
+    return "".join(chars), opening
+
+
+def _smart_quotes(fragment: str) -> str:
+    """中文弯引号：只改文本节点，代码块、行内代码、标签属性里的引号原样保留。
+
+    配对状态跨行内标签（strong/em/a…）保持，遇到块级结束标签才重置，
+    否则「这是一段**加粗**的话」后半截的收引号会被当成开引号。
+    """
+    parts = re.split(r"(<[^>]*>)", fragment)
+    depth = 0
+    opening = True
+    for i, part in enumerate(parts):
+        if part.startswith("<"):
+            low = part.lower()
+            if re.match(r"<(?:code|pre|kbd|samp|script|style)\b", low):
+                depth += 1
+            elif re.match(r"</(?:code|pre|kbd|samp|script|style)\s*>", low):
+                depth = max(0, depth - 1)
+            elif _BLOCK_END.match(part):
+                opening = True
+            continue
+        if depth or '"' not in part and "'" not in part:
+            continue
+        parts[i], opening = _pair_quotes(part, opening)
+        # Hong Kong's 这类英文所有格：夹在字母中间的单引号用右单引号
+        parts[i] = re.sub(r"(?<=[A-Za-z])'(?=[A-Za-z])", "’", parts[i])
+    return "".join(parts)
+
+
+_CJK_RANGE = r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+_CJK_CHAR = re.compile(f"[{_CJK_RANGE}]")
+_LATIN_CHAR = re.compile(r"[A-Za-z]")
+_CJK_LATIN_GAP = "\u2009"          # 六分之一全角，正好是「小空隙」
+
+
+def _add_cjk_latin_gap(fragment: str) -> str:
+    """中文与英文之间补一个细空隙：「我是David」→「我是 David」。
+
+    只在汉字与拉丁字母相邻处补：数字不算（「1997年」保持紧贴），
+    已经隔了空格或标点的不补；代码块、行内代码原样保留。
+    """
+    parts = re.split(r"(<[^>]*>)", fragment)
+    depth = 0
+    prev = ""
+    for i, part in enumerate(parts):
+        if part.startswith("<"):
+            low = part.lower()
+            if re.match(r"<(?:code|pre|kbd|samp|script|style)\b", low):
+                depth += 1
+            elif re.match(r"</(?:code|pre|kbd|samp|script|style)\s*>", low):
+                depth = max(0, depth - 1)
+            elif _BLOCK_END.match(part) or re.match(
+                r"<(?:p|li|td|th|h[1-6]|div|blockquote|figcaption)\b", low
+            ):
+                prev = ""                 # 换段落就不该跟上一段末尾凑在一起
+            continue
+        if depth or not part:
+            continue
+        out = []
+        for ch in part:
+            if prev and (
+                (_CJK_CHAR.match(prev) and _LATIN_CHAR.match(ch))
+                or (_LATIN_CHAR.match(prev) and _CJK_CHAR.match(ch))
+            ):
+                out.append(_CJK_LATIN_GAP)
+            out.append(ch)
+            prev = ch
+        parts[i] = "".join(out)
+    return "".join(parts)
+
+
 def markdown_to_fragment(text: str) -> str:
     text = str(text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     toks, store = _protect_math_regions(text)
@@ -342,6 +441,8 @@ def markdown_to_fragment(text: str) -> str:
         )
     except Exception:
         frag = _md_fallback(toks)
+    frag = _smart_quotes(frag)
+    frag = _add_cjk_latin_gap(frag)
     return _restore_math_regions(frag, store)
 
 
@@ -999,7 +1100,25 @@ if(mdhl&&mdhlCode&&hlBtn){
   })(0);
 }
 
-let PDFPT=8;
+let PDFPT=FSDEF;                     // 默认跟后端一致（五号 10.5pt）
+function ptLabel(v){
+  const k=String(parseFloat(v));
+  try{ if(typeof FSLABEL!=='undefined'&&FSLABEL[k]) return FSLABEL[k]; }catch(_){}
+  return k+'pt';
+}
+// 图注自动比正文小一挡（跟后端 caption_pt 同一张梯级表）
+function paperCap(pt){
+  let cap=FSMIN;
+  try{ for(let i=0;i<FSLADDER.length;i++){ const v=FSLADDER[i]; if(v<pt-1e-9)cap=v; } }catch(_){}
+  return cap<pt?cap:pt;
+}
+// 预览用的是打印页那份排版规则，字号靠变量喂，改挡位不用重新渲染
+function setPaperFs(pt){
+  if(!preview)return;
+  window.__wkFs=pt;                     // /render 要按这个字号算表格列宽
+  preview.style.setProperty('--wk-fs',pt+'pt');
+  preview.style.setProperty('--wk-fscap',paperCap(pt)+'pt');
+}
 (function(){
   const sel=document.getElementById('fsSel');
   const sty=document.createElement('style');
@@ -1008,21 +1127,64 @@ let PDFPT=8;
    +'.fssel:hover{background:rgba(127,127,127,.16);opacity:1}'
    +'.fssel option{color:#111;background:#fff}';
   document.head.appendChild(sty);
-  try{ const v=parseFloat(localStorage.getItem('mdview.pdfpt')); if(v>=6&&v<=14)PDFPT=v; }catch(_){}
+  // 只认挡位表里的值：老版本存过 8pt / 11pt 这种，直接回到新默认（五号），
+  // 否则用户以为没改，导出来还是小的
+  try{
+    const v=parseFloat(localStorage.getItem('mdview.pdfpt'));
+    if(v>=FSMIN&&v<=FSMAX&&FSLABEL[String(v)])PDFPT=v;
+  }catch(_){}
   if(!sel)return;
   sel.value=String(PDFPT);
   if(sel.value!==String(PDFPT)){
     const o=document.createElement('option');
-    o.value=String(PDFPT); o.textContent=PDFPT+'pt';
+    o.value=String(PDFPT); o.textContent=ptLabel(PDFPT);
     sel.appendChild(o); sel.value=String(PDFPT);
   }
   sel.addEventListener('change',function(){
-    PDFPT=parseFloat(sel.value)||8;
+    PDFPT=parseFloat(sel.value)||FSDEF;
     try{ localStorage.setItem('mdview.pdfpt',String(PDFPT)); }catch(_){}
-    toast('字号 '+PDFPT+'pt');
+    setPaperFs(PDFPT);
+    renderPreview(true);          // 表格列宽按字号算过，换挡位要重排一遍
+    toast('字号 '+ptLabel(PDFPT));
     pdfRel=null;                 // 字号变了，旧 PDF 一律作废，否则点导出还是老样子
     if(body.classList.contains('show-pdf')){ exportPdf(); }
   });
+  setPaperFs(PDFPT);
+})();
+
+// 预览按纸张宽度缩放：窗口放得下就 1:1，放不下就整体等比缩，不出横向滚动条
+(function(){
+  const pane=document.getElementById('previewPane');
+  if(!pane||!preview)return;
+  function fit(){
+    try{
+      const w=pane.clientWidth-32, page=794;      // 210mm @96dpi
+      if(w<=0)return;
+      let z=Math.min(1,w/page);
+      z=Math.max(0.25,Math.round(z*100)/100);
+      preview.style.zoom=z;
+    }catch(_){}
+  }
+  // 打印时紧贴标题的 <hr> 会被后端吃掉；预览里也藏掉，免得两边对不上
+  function tidyRules(){
+    const kids=preview.children;
+    function isHead(n){ return !!n&&/^H[1-6]$/.test((n.firstElementChild||{}).tagName||''); }
+    for(let i=0;i<kids.length;i++){
+      const el=kids[i].firstElementChild;
+      if(!el||el.tagName!=='HR')continue;
+      kids[i].style.display=(i===0||isHead(kids[i-1])||isHead(kids[i+1]))?'none':'';
+    }
+  }
+  let pending=0;
+  function soon(){
+    if(pending)cancelAnimationFrame(pending);
+    pending=requestAnimationFrame(function(){ pending=0; tidyRules(); });
+  }
+  window.addEventListener('resize',fit);
+  const pv=document.getElementById('prevBtn');
+  if(pv)pv.addEventListener('click',function(){ setTimeout(fit,30); });
+  new MutationObserver(soon).observe(preview,{childList:true});
+  setTimeout(function(){ fit(); tidyRules(); },0);
 })();
 
 (function(){
@@ -1105,7 +1267,7 @@ let _asTimer = null, _asBusy = false, _asFirst = 0, _composing = false;
 
 function _postSave(text, bye){
   return fetch('/save', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({path:REL, text:text, token:TOK, bye:!!bye})})
+    body: JSON.stringify({path:REL, text:text, token:TOK, c:CID, bye:!!bye})})
     .then(function(r){ return !!r.ok; })
     .catch(function(){ return false; });
 }
@@ -1202,7 +1364,7 @@ function _clearOffline(){ if(_offBar) _offBar.classList.remove('on'); }
 // 每 3 秒往后推一次，变成永远不落盘。只在「刚恢复连接」时补写一次。
 window.__wkPing = async function(){
   try{
-    const r = await fetch('/ping', {cache:'no-store'});
+    const r = await fetch('/ping?c=' + encodeURIComponent(CID), {cache:'no-store'});
     if(!r.ok) throw new Error('ping');
     const back = _pingFails >= 2;
     _pingFails = 0;
@@ -1219,10 +1381,10 @@ window.__wkLeave = function(e){
   if(e && e.persisted) return;          // 进 bfcache 时不能关服务，否则回来就废了
   clearTimeout(_asTimer); _asTimer = null;
   if(_editSeq !== _savedSeq && navigator.sendBeacon){
-    const body = JSON.stringify({path:REL, text:source.value, token:TOK, bye:true});
+    const body = JSON.stringify({path:REL, text:source.value, token:TOK, c:CID, bye:true});
     navigator.sendBeacon('/save', new Blob([body], {type:'application/json'}));
   }else{
-    navigator.sendBeacon('/bye');
+    navigator.sendBeacon('/bye?c=' + encodeURIComponent(CID));
   }
 };
 
@@ -1231,10 +1393,17 @@ document.addEventListener('visibilitychange', function(){
   if(document.hidden && _editSeq !== _savedSeq) flushSave();
 });
 window.addEventListener('blur', function(){ if(_editSeq !== _savedSeq) flushSave(); });
+
+// 从 bfcache 回来（浏览器「后退」）时立刻报活：卸载时已经注销过自己，这里补回来，
+// 别让服务以为页面都走光了。
+window.addEventListener('pageshow', function(e){
+  if(e && e.persisted && window.__wkPing) window.__wkPing();
+});
+if(window.__wkPing) window.__wkPing();
 '''
 
 
-EDITOR_TEMPLATE ='<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n<title>编辑 · __TITLE__</title>\n<style>__CSS__</style>\n<style>\nbody.editor{height:100%;overflow:hidden;}\n.toolbar{height:44px;display:flex;align-items:center;gap:6px;padding:0 8px;border-bottom:1px solid #9995;user-select:none;}\n.tb{appearance:none;background:transparent;border:0;color:inherit;cursor:pointer;padding:6px;border-radius:7px;line-height:0;display:inline-flex;align-items:center;gap:6px;transition:background .16s ease,color .16s ease,transform .1s ease;}\n.tb:hover{background:rgba(127,127,127,.16);}\n.tb:active{transform:scale(.9);}\n.tb svg{width:18px;height:18px;display:block;pointer-events:none;}\n.vsep{width:1px;height:20px;background:#9995;margin:0 4px;}\n.spacer{flex:1;}\n.path{font:12px/1.4 Consolas,"Cascadia Code",ui-monospace,monospace;opacity:.9;cursor:copy;padding:5px 8px;border-radius:7px;max-width:58vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:background .16s ease,color .16s ease;}\n.path:hover{background:rgba(127,127,127,.14);}\n.path.copied{background:#4a90e2;color:#fff;}\n.grid{display:flex;height:calc(100vh - 44px);}\n#source{flex:0 0 var(--src,30%);min-width:70px;resize:none;box-sizing:border-box;border:0;border-right:1px solid #9995;padding:16px 18px;font:14px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei UI","Microsoft YaHei",monospace;outline:none;background:transparent;color:inherit;white-space:pre;overflow:auto;}\n.splitter{flex:0 0 7px;cursor:col-resize;position:relative;}\n.splitter::after{content:\'\';position:absolute;top:0;bottom:0;left:2px;right:2px;border-radius:3px;background:#9993;transition:background .15s;}\n.splitter:hover::after,.splitter.active::after{background:#4a90e2;}\n.preview{flex:1 1 auto;min-width:0;overflow:auto;padding:16px 24px 70px;}\nbody.src-max .splitter,body.src-max .preview{display:none;}\nbody.prev-max .splitter{display:none;}\nbody.prev-max .preview{flex:1 1 auto;}\n#backBtn{display:none;}\nbody.src-max #backBtn,body.prev-max #backBtn,body.show-pdf #backBtn{display:inline-flex;}\nbody.show-pdf #srcBtn,body.show-pdf #prevBtn{display:none;}\n#pdfFrame{width:100%;height:calc(100vh - 44px);border:0;display:none;background:#fff;}\nbody.show-pdf .grid{display:none;}\nbody.show-pdf #pdfFrame{display:block;}\n.toast{position:fixed;right:16px;bottom:14px;padding:8px 14px;border-radius:8px;background:#202020;color:#fff;font-size:13px;opacity:0;transform:translateY(6px);transition:opacity .18s ease,transform .18s ease;pointer-events:none;z-index:60;max-width:70vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}\n.toast.on{opacity:.95;transform:none;}\n</style>\n__HIGHLIGHT____MATHJAX__</head>\n<body class="editor">\n<div class="toolbar">\n<button id="backBtn" class="tb" type="button" title="返回"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg></button>\n<button id="srcBtn" class="tb" type="button" title="编辑全屏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="5" y="6" width="6.5" height="12" rx="1" fill="currentColor" stroke="none"/><path d="M14.5 9.5 17.5 12l-3 2.5"/></svg></button>\n<button id="prevBtn" class="tb" type="button" title="预览全屏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="12.5" y="6" width="6.5" height="12" rx="1" fill="currentColor" stroke="none"/><path d="M9.5 9.5 6.5 12l3 2.5"/></svg></button>\n<select id="fsSel" class="fssel" title="PDF 字号"><option value="11">11pt</option><option value="10">10pt</option><option value="9">9pt</option><option value="8">8pt</option><option value="7">7pt</option><option value="6">6pt</option></select>\n<button id="printBtn" class="tb" type="button" title="导出 PDF · Ctrl+P"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="7"/></svg></button>\n<button id="hlBtn" class="tb" type="button" title="源码高亮"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 3.5 20.5 8.5 9 20H4v-5z"/><path d="M3 21h18"/></svg></button>\n<span class="vsep"></span><span class="spacer"></span>\n<span class="path" id="path" title="路径">__ABS_TEXT__</span>\n<button id="copyBtn" class="tb" type="button" title="复制路径"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>\n<span id="toast" class="toast"></span>\n</div>\n<div class="grid">\n<div class="srcwrap" id="srcwrap"><pre class="mdhl" id="mdhl" aria-hidden="true"><code></code></pre><textarea id="source" spellcheck="false" wrap="off" placeholder="Markdown…"></textarea></div>\n<div class="splitter" id="splitter" title="拖动调整比例"></div>\n<article class="preview" id="preview"></article>\n</div>\n<iframe id="pdfFrame" title="PDF"></iframe>\n<script>\nconst REL=__REL__; const TOK=__TOK__; const SRC=__SRC__; const ABS=__ABS_JS__;\nconst body=document.body;\nconst grid=document.querySelector(\'.grid\');\nconst source=document.getElementById(\'source\');\nconst preview=document.getElementById(\'preview\');\nconst splitter=document.getElementById(\'splitter\');\nconst pathEl=document.getElementById(\'path\');\nconst backBtn=document.getElementById(\'backBtn\');\nconst srcBtn=document.getElementById(\'srcBtn\');\nconst prevBtn=document.getElementById(\'prevBtn\');\nconst printBtn=document.getElementById(\'printBtn\');\nconst pdfFrame=document.getElementById(\'pdfFrame\');\nconst toastEl=document.getElementById(\'toast\');\nconst copyBtn=document.getElementById(\'copyBtn\');\nsource.value=SRC;\n\nlet rT=null, saveNow=null;\nlet _pendingDeco=[], _decoExact=false, _decoSeq=0, _needHeal=false, _decoTyping=false;\nfunction needsDeco(){const t=source.value;return /\\$|\\\\\\(|\\\\\\[|\\$\\$/.test(t)||/```/.test(t);}\nasync function renderPreview(force){\n  const seq=++_decoSeq;\n  let have=[];\n  if(!force){for(let i=0;i<preview.children.length;i++){const k=preview.children[i].getAttribute(\'data-k\');if(k)have.push(k);}}\n  let d=null;\n  try{\n    const r=await fetch(\'/render\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:JSON.stringify({text:source.value,path:REL,have:have})});\n    d=await r.json();\n  }catch(_){ return; }\n  if(seq!==_decoSeq) return;\n  _decoGen++;\n  while(_decoTyping){ await new Promise(function(r){ setTimeout(r,10); }); }\n  if(d&&d.keys){ const made=_applyBlocks(d); for(let i=0;i<made.length;i++)_pendingDeco.push(made[i]); _decoExact=true; }\n  else return;\n  if(_needHeal){ _needHeal=false; preview.innerHTML=\'\'; return renderPreview(true); }\n  if(!_pendingDeco.length) _decoExact=false;\n  if(_pendingDeco.length) scheduleDecorate();\n  else if(needsDeco()) scheduleDecorate();\n  else clearDeco();\n}\nfunction _applyBlocks(d){\n  const keys=d.keys, blocks=d.blocks||{}, old=preview.children, n=old.length, m=keys.length;\n  let p=0;\n  while(p<n&&p<m&&old[p].getAttribute(\'data-k\')===keys[p])p++;\n  let s=0;\n  while(s<n-p&&s<m-p&&old[n-1-s].getAttribute(\'data-k\')===keys[m-1-s])s++;\n  const pool=new Map();\n  for(let i=p;i<n-s;i++){\n    const k=old[i].getAttribute(\'data-k\');\n    let a=pool.get(k); if(!a){a=[];pool.set(k,a);}\n    a.push(old[i]);\n  }\n  const made=[], tpl=document.createElement(\'div\');\n  let ref=preview.children[p]||null;\n  for(let j=p;j<m-s;j++){\n    const k=keys[j];\n    let node=null, a=pool.get(k);\n    if(a&&a.length)node=a.pop();\n    if(!node){\n      tpl.innerHTML=blocks[k]||\'\';\n      node=tpl.firstElementChild;\n      if(!node){node=document.createElement(\'div\');node.className=\'blk\';node.setAttribute(\'data-k\',k);_needHeal=true;}\n      made.push(node);\n    }\n    preview.insertBefore(node,ref);\n    ref=node.nextSibling;\n  }\n  pool.forEach(function(a){for(let i=0;i<a.length;i++){if(a[i].parentNode===preview)preview.removeChild(a[i]);}});\n  return made;\n}\nfunction onInput(){\n  if(rT)clearTimeout(rT); rT=setTimeout(renderPreview,90);\n}\nsource.addEventListener(\'input\',onInput);\ndocument.addEventListener(\'keydown\',function(e){\n  var m=(e.ctrlKey||e.metaKey);\n  if(m&&!e.altKey&&e.key===\'s\'){e.preventDefault(); manualSave();}\n  else if(m&&!e.altKey&&e.key===\'p\'){e.preventDefault(); togglePdf();}\n  else if(m&&e.altKey&&e.key===\'ArrowLeft\'){e.preventDefault(); jumpTo("src");}\n  else if(m&&e.altKey&&e.key===\'ArrowRight\'){e.preventDefault(); jumpTo("prev");}\n});\n\nlet dragging=false;\nsplitter.addEventListener(\'pointerdown\',function(e){dragging=true;splitter.classList.add(\'active\');try{splitter.setPointerCapture(e.pointerId);}catch(_){} e.preventDefault();});\nsplitter.addEventListener(\'pointermove\',function(e){\n  if(!dragging)return; const r=grid.getBoundingClientRect(); if(r.width<=0)return;\n  let pct=((e.clientX-r.left)/r.width)*100; pct=Math.min(90,Math.max(10,pct));\n  grid.style.setProperty(\'--src\',pct+\'%\');\n});\nfunction endDrag(){dragging=false;splitter.classList.remove(\'active\');}\nsplitter.addEventListener(\'pointerup\',endDrag);\nsplitter.addEventListener(\'pointercancel\',endDrag);\n\nfunction updateTitles(){\n  srcBtn.title=body.classList.contains(\'src-max\')?\'还原\':\'编辑全屏\';\n  prevBtn.title=body.classList.contains(\'prev-max\')?\'还原\':\'预览全屏\';\n}\nfunction clearView(){ body.classList.remove(\'src-max\',\'prev-max\',\'show-pdf\'); updateTitles(); }\nfunction toggleSrc(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} const on=!body.classList.contains(\'src-max\'); clearView(); if(on)body.classList.add(\'src-max\'); updateTitles(); }\nfunction togglePrev(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} const on=!body.classList.contains(\'prev-max\'); clearView(); if(on)body.classList.add(\'prev-max\'); updateTitles(); }\nsrcBtn.addEventListener(\'click\',toggleSrc);\nprevBtn.addEventListener(\'click\',togglePrev);\nbackBtn.addEventListener(\'click\',function(){ if(body.classList.contains(\'show-pdf\')){leavePdf();} else clearView(); });\n\nlet histPushed=false, pdfRel=null, exportPdf=null;\nasync function showPdf(relPdf){\n  clearView(); body.classList.add(\'show-pdf\');\n  pdfFrame.src=\'/file?path=\'+encodeURIComponent(relPdf)+\'#toolbar=1&navpanes=0&view=FitH\';\n  if(!histPushed){try{history.pushState({v:\'pdf\'},\'\');}catch(_){} histPushed=true;}\n  toast(relPdf.split(\'/\').pop());\n}\nfunction backToMd(){ body.classList.remove(\'show-pdf\'); histPushed=false; }\nfunction leavePdf(){ if(histPushed){ try{history.back();}catch(_){ backToMd(); } } else backToMd(); }\nwindow.addEventListener(\'popstate\',function(){ if(body.classList.contains(\'show-pdf\')) backToMd(); });\nasync function togglePdf(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} if(pdfRel){showPdf(pdfRel);} else await exportPdf(); }\nprintBtn.addEventListener(\'click\',togglePdf);\n\nlet copyTimer=null;\nasync function copyPath(){\n  try{ await navigator.clipboard.writeText(ABS); }\n  catch(_){ const ta=document.createElement(\'textarea\'); ta.value=ABS; document.body.appendChild(ta); ta.select(); try{document.execCommand(\'copy\');}catch(__){} ta.remove(); }\n  pathEl.textContent=\'已复制 ✓\'; pathEl.classList.add(\'copied\');\n  clearTimeout(copyTimer); copyTimer=setTimeout(function(){ pathEl.textContent=ABS; pathEl.classList.remove(\'copied\'); },1500);\n}\npathEl.addEventListener(\'click\',copyPath);\ncopyBtn.addEventListener(\'click\',copyPath);\n\nlet toastTimer=null;\nfunction toast(msg){ toastEl.textContent=msg; toastEl.classList.add(\'on\'); clearTimeout(toastTimer); toastTimer=setTimeout(function(){toastEl.classList.remove(\'on\');},1800); }\n\nsetInterval(function(){ if(window.__wkPing){ window.__wkPing(); } else { fetch(\'/ping\').catch(function(){}); } },3000);\ndocument.addEventListener(\'visibilitychange\',function(){ if(!document.hidden) fetch(\'/ping\').catch(function(){}); });\nwindow.addEventListener(\'pagehide\',function(e){ if(window.__wkLeave){ window.__wkLeave(e); } else { navigator.sendBeacon(\'/bye\'); } });\n\nupdateTitles(); clearView(); renderPreview();__EXTRA__\n</script></body></html>\n'
+EDITOR_TEMPLATE ='<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n<title>编辑 · __TITLE__</title>\n<style>__CSS__</style>\n<style>__PAPER_CSS__</style>\n<style>\nbody.editor{height:100%;overflow:hidden;}\n.toolbar{height:44px;display:flex;align-items:center;gap:6px;padding:0 8px;border-bottom:1px solid #9995;user-select:none;}\n.tb{appearance:none;background:transparent;border:0;color:inherit;cursor:pointer;padding:6px;border-radius:7px;line-height:0;display:inline-flex;align-items:center;gap:6px;transition:background .16s ease,color .16s ease,transform .1s ease;}\n.tb:hover{background:rgba(127,127,127,.16);}\n.tb:active{transform:scale(.9);}\n.tb svg{width:18px;height:18px;display:block;pointer-events:none;}\n.vsep{width:1px;height:20px;background:#9995;margin:0 4px;}\n.spacer{flex:1;}\n.path{font:12px/1.4 Consolas,"Cascadia Code",ui-monospace,monospace;opacity:.9;cursor:copy;padding:5px 8px;border-radius:7px;max-width:58vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:background .16s ease,color .16s ease;}\n.path:hover{background:rgba(127,127,127,.14);}\n.path.copied{background:#4a90e2;color:#fff;}\n.grid{display:flex;height:calc(100vh - 44px);}\n#source{flex:0 0 var(--src,30%);min-width:70px;resize:none;box-sizing:border-box;border:0;border-right:1px solid #9995;padding:16px 18px;font:14px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei UI","Microsoft YaHei",monospace;outline:none;background:transparent;color:inherit;white-space:pre;overflow:auto;}\n.splitter{flex:0 0 7px;cursor:col-resize;position:relative;}\n.splitter::after{content:\'\';position:absolute;top:0;bottom:0;left:2px;right:2px;border-radius:3px;background:#9993;transition:background .15s;}\n.splitter:hover::after,.splitter.active::after{background:#4a90e2;}\n.preview{flex:1 1 auto;min-width:0;overflow:auto;padding:14px 16px 36px;background:rgba(127,127,127,.13);}\n#preview{box-sizing:border-box;width:210mm;min-height:297mm;margin:0 auto;padding:20mm 18mm;background:#fff;color:#000;font-size:var(--wk-fs,10.5pt);line-height:1.8;box-shadow:0 1px 2px rgba(0,0,0,.10),0 10px 30px rgba(0,0,0,.14);}\n#preview .blk{margin:0;}\nbody.src-max .splitter,body.src-max .preview{display:none;}\nbody.prev-max .splitter{display:none;}\nbody.prev-max .preview{flex:1 1 auto;}\n#backBtn{display:none;}\nbody.src-max #backBtn,body.prev-max #backBtn,body.show-pdf #backBtn{display:inline-flex;}\nbody.show-pdf #srcBtn,body.show-pdf #prevBtn{display:none;}\n#pdfFrame{width:100%;height:calc(100vh - 44px);border:0;display:none;background:#fff;}\nbody.show-pdf .grid{display:none;}\nbody.show-pdf #pdfFrame{display:block;}\n.toast{position:fixed;right:16px;bottom:14px;padding:8px 14px;border-radius:8px;background:#202020;color:#fff;font-size:13px;opacity:0;transform:translateY(6px);transition:opacity .18s ease,transform .18s ease;pointer-events:none;z-index:60;max-width:70vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}\n.toast.on{opacity:.95;transform:none;}\n</style>\n__HIGHLIGHT____MATHJAX__</head>\n<body class="editor">\n<div class="toolbar">\n<button id="backBtn" class="tb" type="button" title="返回"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg></button>\n<button id="srcBtn" class="tb" type="button" title="编辑全屏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="5" y="6" width="6.5" height="12" rx="1" fill="currentColor" stroke="none"/><path d="M14.5 9.5 17.5 12l-3 2.5"/></svg></button>\n<button id="prevBtn" class="tb" type="button" title="预览全屏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="12.5" y="6" width="6.5" height="12" rx="1" fill="currentColor" stroke="none"/><path d="M9.5 9.5 6.5 12l3 2.5"/></svg></button>\n<select id="fsSel" class="fssel" title="PDF 正文字号">__FSOPTS__</select>\n<button id="printBtn" class="tb" type="button" title="导出 PDF · Ctrl+P"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="7"/></svg></button>\n<button id="hlBtn" class="tb" type="button" title="源码高亮"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 3.5 20.5 8.5 9 20H4v-5z"/><path d="M3 21h18"/></svg></button>\n<span class="vsep"></span><span class="spacer"></span>\n<span class="path" id="path" title="路径">__ABS_TEXT__</span>\n<button id="copyBtn" class="tb" type="button" title="复制路径"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>\n<span id="toast" class="toast"></span>\n</div>\n<div class="grid">\n<div class="srcwrap" id="srcwrap"><pre class="mdhl" id="mdhl" aria-hidden="true"><code></code></pre><textarea id="source" spellcheck="false" wrap="off" placeholder="Markdown…"></textarea></div>\n<div class="splitter" id="splitter" title="拖动调整比例"></div>\n<div class="preview" id="previewPane"><article id="preview"></article></div>\n</div>\n<iframe id="pdfFrame" title="PDF"></iframe>\n<script>\nconst REL=__REL__; const TOK=__TOK__; const SRC=__SRC__; const ABS=__ABS_JS__; const CID=__CID__; const FSLABEL=__FSLABEL__; const FSDEF=__FSDEF__, FSMIN=__FSMIN__, FSMAX=__FSMAX__, FSLADDER=__FSLADDER__;\nconst body=document.body;\nconst grid=document.querySelector(\'.grid\');\nconst source=document.getElementById(\'source\');\nconst preview=document.getElementById(\'preview\');\nconst splitter=document.getElementById(\'splitter\');\nconst pathEl=document.getElementById(\'path\');\nconst backBtn=document.getElementById(\'backBtn\');\nconst srcBtn=document.getElementById(\'srcBtn\');\nconst prevBtn=document.getElementById(\'prevBtn\');\nconst printBtn=document.getElementById(\'printBtn\');\nconst pdfFrame=document.getElementById(\'pdfFrame\');\nconst toastEl=document.getElementById(\'toast\');\nconst copyBtn=document.getElementById(\'copyBtn\');\nsource.value=SRC;\n\nlet rT=null, saveNow=null;\nlet _pendingDeco=[], _decoExact=false, _decoSeq=0, _needHeal=false, _decoTyping=false;\nfunction needsDeco(){const t=source.value;return /\\$|\\\\\\(|\\\\\\[|\\$\\$/.test(t)||/```/.test(t);}\nasync function renderPreview(force){\n  const seq=++_decoSeq;\n  let have=[];\n  if(!force){for(let i=0;i<preview.children.length;i++){const k=preview.children[i].getAttribute(\'data-k\');if(k)have.push(k);}}\n  let d=null;\n  try{\n    const r=await fetch(\'/render\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:JSON.stringify({text:source.value,path:REL,have:have,fs:(window.__wkFs||FSDEF)})});\n    d=await r.json();\n  }catch(_){ return; }\n  if(seq!==_decoSeq) return;\n  _decoGen++;\n  while(_decoTyping){ await new Promise(function(r){ setTimeout(r,10); }); }\n  if(d&&d.keys){ const made=_applyBlocks(d); for(let i=0;i<made.length;i++)_pendingDeco.push(made[i]); _decoExact=true; }\n  else return;\n  if(_needHeal){ _needHeal=false; preview.innerHTML=\'\'; return renderPreview(true); }\n  if(!_pendingDeco.length) _decoExact=false;\n  if(_pendingDeco.length) scheduleDecorate();\n  else if(needsDeco()) scheduleDecorate();\n  else clearDeco();\n}\nfunction _applyBlocks(d){\n  const keys=d.keys, blocks=d.blocks||{}, old=preview.children, n=old.length, m=keys.length;\n  let p=0;\n  while(p<n&&p<m&&old[p].getAttribute(\'data-k\')===keys[p])p++;\n  let s=0;\n  while(s<n-p&&s<m-p&&old[n-1-s].getAttribute(\'data-k\')===keys[m-1-s])s++;\n  const pool=new Map();\n  for(let i=p;i<n-s;i++){\n    const k=old[i].getAttribute(\'data-k\');\n    let a=pool.get(k); if(!a){a=[];pool.set(k,a);}\n    a.push(old[i]);\n  }\n  const made=[], tpl=document.createElement(\'div\');\n  let ref=preview.children[p]||null;\n  for(let j=p;j<m-s;j++){\n    const k=keys[j];\n    let node=null, a=pool.get(k);\n    if(a&&a.length)node=a.pop();\n    if(!node){\n      tpl.innerHTML=blocks[k]||\'\';\n      node=tpl.firstElementChild;\n      if(!node){node=document.createElement(\'div\');node.className=\'blk\';node.setAttribute(\'data-k\',k);_needHeal=true;}\n      made.push(node);\n    }\n    preview.insertBefore(node,ref);\n    ref=node.nextSibling;\n  }\n  pool.forEach(function(a){for(let i=0;i<a.length;i++){if(a[i].parentNode===preview)preview.removeChild(a[i]);}});\n  return made;\n}\nfunction onInput(){\n  if(rT)clearTimeout(rT); rT=setTimeout(renderPreview,90);\n}\nsource.addEventListener(\'input\',onInput);\ndocument.addEventListener(\'keydown\',function(e){\n  var m=(e.ctrlKey||e.metaKey);\n  if(m&&!e.altKey&&e.key===\'s\'){e.preventDefault(); manualSave();}\n  else if(m&&!e.altKey&&e.key===\'p\'){e.preventDefault(); togglePdf();}\n  else if(m&&e.altKey&&e.key===\'ArrowLeft\'){e.preventDefault(); jumpTo("src");}\n  else if(m&&e.altKey&&e.key===\'ArrowRight\'){e.preventDefault(); jumpTo("prev");}\n});\n\nlet dragging=false;\nsplitter.addEventListener(\'pointerdown\',function(e){dragging=true;splitter.classList.add(\'active\');try{splitter.setPointerCapture(e.pointerId);}catch(_){} e.preventDefault();});\nsplitter.addEventListener(\'pointermove\',function(e){\n  if(!dragging)return; const r=grid.getBoundingClientRect(); if(r.width<=0)return;\n  let pct=((e.clientX-r.left)/r.width)*100; pct=Math.min(90,Math.max(10,pct));\n  grid.style.setProperty(\'--src\',pct+\'%\');\n});\nfunction endDrag(){dragging=false;splitter.classList.remove(\'active\');}\nsplitter.addEventListener(\'pointerup\',endDrag);\nsplitter.addEventListener(\'pointercancel\',endDrag);\n\nfunction updateTitles(){\n  srcBtn.title=body.classList.contains(\'src-max\')?\'还原\':\'编辑全屏\';\n  prevBtn.title=body.classList.contains(\'prev-max\')?\'还原\':\'预览全屏\';\n}\nfunction clearView(){ body.classList.remove(\'src-max\',\'prev-max\',\'show-pdf\'); updateTitles(); }\nfunction toggleSrc(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} const on=!body.classList.contains(\'src-max\'); clearView(); if(on)body.classList.add(\'src-max\'); updateTitles(); }\nfunction togglePrev(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} const on=!body.classList.contains(\'prev-max\'); clearView(); if(on)body.classList.add(\'prev-max\'); updateTitles(); }\nsrcBtn.addEventListener(\'click\',toggleSrc);\nprevBtn.addEventListener(\'click\',togglePrev);\nbackBtn.addEventListener(\'click\',function(){ if(body.classList.contains(\'show-pdf\')){leavePdf();} else clearView(); });\n\nlet histPushed=false, pdfRel=null, exportPdf=null;\nasync function showPdf(relPdf){\n  clearView(); body.classList.add(\'show-pdf\');\n  pdfFrame.src=\'/file?path=\'+encodeURIComponent(relPdf)+\'#toolbar=1&navpanes=0&view=FitH\';\n  if(!histPushed){try{history.pushState({v:\'pdf\'},\'\');}catch(_){} histPushed=true;}\n  toast(relPdf.split(\'/\').pop());\n}\nfunction backToMd(){ body.classList.remove(\'show-pdf\'); histPushed=false; }\nfunction leavePdf(){ if(histPushed){ try{history.back();}catch(_){ backToMd(); } } else backToMd(); }\nwindow.addEventListener(\'popstate\',function(){ if(body.classList.contains(\'show-pdf\')) backToMd(); });\nasync function togglePdf(){ if(body.classList.contains(\'show-pdf\')){leavePdf();return;} if(pdfRel){showPdf(pdfRel);} else await exportPdf(); }\nprintBtn.addEventListener(\'click\',togglePdf);\n\nlet copyTimer=null;\nasync function copyPath(){\n  try{ await navigator.clipboard.writeText(ABS); }\n  catch(_){ const ta=document.createElement(\'textarea\'); ta.value=ABS; document.body.appendChild(ta); ta.select(); try{document.execCommand(\'copy\');}catch(__){} ta.remove(); }\n  pathEl.textContent=\'已复制 ✓\'; pathEl.classList.add(\'copied\');\n  clearTimeout(copyTimer); copyTimer=setTimeout(function(){ pathEl.textContent=ABS; pathEl.classList.remove(\'copied\'); },1500);\n}\npathEl.addEventListener(\'click\',copyPath);\ncopyBtn.addEventListener(\'click\',copyPath);\n\nlet toastTimer=null;\nfunction toast(msg){ toastEl.textContent=msg; toastEl.classList.add(\'on\'); clearTimeout(toastTimer); toastTimer=setTimeout(function(){toastEl.classList.remove(\'on\');},1800); }\n\nsetInterval(function(){ if(window.__wkPing){ window.__wkPing(); } else { fetch(`/ping?c=${encodeURIComponent(CID)}`).catch(function(){}); } },3000);\ndocument.addEventListener("visibilitychange",function(){ if(!document.hidden) fetch(`/ping?c=${encodeURIComponent(CID)}`).catch(function(){}); });\nwindow.addEventListener("pagehide",function(e){ if(window.__wkLeave){ window.__wkLeave(e); } else { navigator.sendBeacon(`/bye?c=${encodeURIComponent(CID)}`); } });\n\nupdateTitles(); clearView(); renderPreview();__EXTRA__\n</script></body></html>\n'
 
 VIEW_TEMPLATE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1244,16 +1413,105 @@ VIEW_TEMPLATE = """<!doctype html>
 <article id="content"></article>
 <script>
 const REL=__REL__; const SRC=__SRC__;
+const CID=__CID__;
+function beat(){ fetch('/ping?c='+encodeURIComponent(CID), {cache:'no-store'}).catch(function(){}); }
 (async()=>{
-  const r=await fetch('/render',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:SRC,path:REL})});
+  const r=await fetch('/render',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:SRC,path:REL,c:CID})});
   const d=await r.json();
   const c=document.getElementById('content'); c.innerHTML=d.html;
   if(window.hljs)c.querySelectorAll('pre code').forEach(e=>hljs.highlightElement(e));
   if(window.MathJax&&MathJax.typesetPromise)MathJax.typesetPromise([c]).catch(()=>{});
 })();
-setInterval(()=>{ if(window.__wkPing){ window.__wkPing(); } else { fetch('/ping').catch(()=>{}); } },3000);
-window.addEventListener('pagehide',(e)=>{ if(e&&e.persisted) return; navigator.sendBeacon('/bye'); });
+setInterval(beat, 3000);
+beat();
+window.addEventListener('pageshow',(e)=>{ if(e&&e.persisted) beat(); });
+window.addEventListener('pagehide',(e)=>{ if(e&&e.persisted) return; navigator.sendBeacon('/bye?c='+encodeURIComponent(CID)); });
 </script></body></html>"""
+
+
+# 排版规则只写一份：打印页原样展开，编辑器预览加 #preview 前缀复用。
+# 否则「预览里看到的」和「导出 PDF 的」两套样式各改各的，迟早对不上。
+# 约定：一条规则写一行（值换行没关系），注释单独成行——预览的加前缀逻辑按行处理。
+PAPER_RULES = r"""
+/* 中文引号改为宋体的全角字形：Latin Modern 的 “ ” 是半角窄字形，
+   夹在汉字中间几乎没有空隙，排出来像两个小竖点 */
+span.cq{font-family:"SimSun","宋体",serif;font-style:normal;}
+
+/* 正文：首行缩进两字（中文排版惯例），两端对齐，行距放到 1.8 倍 */
+p{margin:.35em 0;text-indent:2em;text-align:justify;text-justify:inter-ideograph;
+  orphans:2;widows:2;}
+/* 列表、引文、表格单元格、图注这些位置不缩进，否则会缩出诡异的一格 */
+li p,blockquote p,td p,th p,dd p,dt p,figcaption p{margin:.2em 0;text-indent:0;text-align:left;}
+p.fig{text-indent:0;text-align:center;margin:.9em 0 .4em;}
+/* 图表注：比正文小一挡，居中不缩进（figcaption 与「图1 …」段落两种写法都覆盖） */
+figcaption,p.figcap{margin:.5em 0 1em;font-size:__FSCAP__;line-height:1.6;color:#333;
+  text-indent:0;text-align:center;font-weight:400;font-style:normal;break-inside:avoid;}
+
+/* 标题：一级居中；其余与上下段落的距离取同一个值，不让标题偏向上或下 */
+h1,h2,h3,h4,h5,h6{margin:1.2em 0;line-height:1.35;text-indent:0;
+  break-after:avoid;page-break-after:avoid;
+  font-family:"Latin Modern Roman 10","Times New Roman","SimHei","黑体",sans-serif;}
+h1{font-size:1.6em;margin:0 0 1em;text-align:center;}
+h2{font-size:1.3em;}
+h3{font-size:1.14em;margin:0.62em 0;}
+h4,h5,h6{font-size:1em;margin:0.5em 0;}
+
+ul,ol{margin:.45em 0;padding-left:2em;}
+li{margin:.18em 0;line-height:1.75;}
+ul ul,ol ol,ul ol,ol ul{margin:.15em 0;}
+
+blockquote{margin:.7em 0;padding:.05em 0 .05em 1em;border-left:3px solid #c8c8c8;color:#333;}
+blockquote p{text-indent:0;}
+
+mjx-container[display="true"]{margin:.5em 0 !important;}
+
+table{page-break-inside:auto;font-size:.94em;line-height:1.6;}
+thead{display:table-header-group;}          /* 长表格跨页时表头重复 */
+th,td{padding:.4em .6em;text-align:left;vertical-align:top;}
+/* 列宽按内容算好后用 fixed 布局，短列就不会被挤成「维/度」两行 */
+table.autofit{table-layout:fixed;}
+table.autofit th,table.autofit td{overflow-wrap:break-word;}
+th{font-weight:600;background:#f3f3f3;}
+tr,img,h2,h3,h4{break-inside:avoid;}
+
+pre{break-inside:avoid;background:#f6f8fa!important;padding:.55em .7em;border-radius:6px;
+  font-size:.9em;line-height:1.6;}
+pre,code{white-space:pre-wrap;word-wrap:break-word;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+pre,code{font-family:Consolas,"Courier New","Microsoft YaHei UI","Microsoft YaHei",monospace;}
+
+blockquote{page-break-inside:avoid;}
+img{max-width:100%;height:auto;}
+hr{border:0;border-top:1px solid #d0d0d0;margin:1.6em 0;}
+a{color:#1a0dab;text-decoration:none;}
+"""
+
+_PAPER_LINE_SKIP = re.compile(r"^(?:@|/\*|\*|$)")
+
+
+def scope_css(css: str, scope: str) -> str:
+    """给每条规则的选择器套上作用域前缀；@ 规则、注释、续行原样保留。"""
+    out = []
+    for raw in css.splitlines():
+        line = raw.strip()
+        if _PAPER_LINE_SKIP.match(line) or "{" not in line:
+            out.append(raw)
+            continue
+        sel, body = line.split("{", 1)
+        sels = [s.strip() for s in sel.split(",") if s.strip()]
+        if not sels:
+            out.append(raw)
+            continue
+        out.append(scope + " " + ("," + scope + " ").join(sels) + "{" + body)
+    return "\n".join(out)
+
+
+def preview_css() -> str:
+    """编辑器预览的排版 CSS：与打印页同一份规则，作用域收在 #preview 里。
+
+    字号走 CSS 变量，改下拉框不用重新渲染页面就能跟着变；图注按梯级自动小一挡。
+    """
+    rules = PAPER_RULES.replace("__FSCAP__", "var(--wk-fscap,9pt)")
+    return scope_css(rules, "#preview")
 
 
 PRINT_TEMPLATE = """<!doctype html>
@@ -1261,29 +1519,16 @@ PRINT_TEMPLATE = """<!doctype html>
 <title>__TITLE__</title>
 <style>__CSS__</style>
 <style>
-@page{size:210mm 297mm;margin:18mm;}
+@page{size:210mm 297mm;margin:20mm 18mm;}
 html,body{margin:0;padding:0;background:#fff;color:#000;height:auto;}
-body{font-size:__FS__pt;line-height:1.45;}
-article.markdown-body{max-width:none;width:auto;margin:0;padding:0;}
-p{margin:.28em 0;}
-h1,h2,h3,h4,h5,h6{margin:.6em 0 .22em;line-height:1.25;}
-h1{font-size:1.55em;}
-h2{font-size:1.28em;}
-h3{font-size:1.12em;}
-h4,h5,h6{font-size:1em;}
-ul,ol{margin:.28em 0;padding-left:1.6em;}
-li{margin:.08em 0;}
-blockquote{margin:.4em 0;}
-mjx-container[display="true"]{margin:.35em 0 !important;}
-table{page-break-inside:auto;}
-tr,img,h2,h3,h4{break-inside:avoid;}
-h1,h2,h3,h4{break-after:avoid;}
-th,td{padding:.3em .5em;}
-pre{break-inside:avoid;background:#f6f8fa!important;padding:.45em .6em;border-radius:6px;}
-pre,code{white-space:pre-wrap;word-wrap:break-word;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
-pre,code{font-family:Consolas,"Courier New","Microsoft YaHei UI","Microsoft YaHei",monospace;}
-blockquote{page-break-inside:avoid;}
-a{color:#1a0dab;}
+body{font-size:__FS__pt;line-height:1.8;
+  font-family:"Latin Modern Roman 10","Latin Modern Roman","LM Roman 10","CMU Serif",
+    "TeX Gyre Termes","Times New Roman","SimSun","宋体",serif;}
+article.markdown-body{max-width:none;width:auto;margin:0;padding:0;word-wrap:break-word;}
+__PAPER__
+/* 章级标题（h2）另起一页；文档开头那个 h2 例外，否则第一页只剩一个书名 */
+h2{break-before:page;page-break-before:always;}
+article.markdown-body>h2:first-of-type{break-before:auto;page-break-before:auto;}
 </style>
 __HIGHLIGHT____MATHJAX__</head>
 <body><article class="markdown-body">__CONTENT__</article>
@@ -1296,7 +1541,38 @@ window.addEventListener('load',function(){
 </body></html>"""
 
 
-PRINT_PT_DEFAULT = 8.0
+PRINT_PT_DEFAULT = 10.5          # 五号，中文正文的默认字号
+PRINT_PT_MIN = 9.0               # 小五：图注的地板，正文不再给这个挡
+PRINT_PT_MAX = 24.0
+# 完整字号梯级（Word 的中文字号表）。图注按它取正文的下一挡。
+_PRINT_PT_LADDER = (
+    (9.0, "小五"),
+    (10.5, "五号"),
+    (12.0, "小四"),
+    (14.0, "四号"),
+    (15.0, "小三"),
+    (16.0, "三号"),
+    (18.0, "小二"),
+)
+# 正文可选挡位：小五拿来排正文太小（比脚注还小），只留给图表注，不进下拉框
+_PRINT_PT_PRESETS = tuple((pt, name) for pt, name in _PRINT_PT_LADDER if pt > PRINT_PT_MIN)
+
+
+def print_pt_labels() -> dict[str, str]:
+    return {f"{pt:g}": f"{name} {pt:g}pt" for pt, name in _PRINT_PT_PRESETS}
+
+
+def print_pt_options() -> str:
+    return "".join(
+        f'<option value="{pt:g}">{name} {pt:g}pt</option>' for pt, name in _PRINT_PT_PRESETS
+    )
+
+
+def caption_pt(value) -> float:
+    """图注字号：比正文小一挡（正文五号 → 图注小五）。正文已是最小挡时不再往下掉。"""
+    body = clamp_pt(value)
+    smaller = [pt for pt, _name in _PRINT_PT_LADDER if pt < body - 1e-9]
+    return smaller[-1] if smaller else body
 
 
 def clamp_pt(value) -> float:
@@ -1306,17 +1582,131 @@ def clamp_pt(value) -> float:
         return PRINT_PT_DEFAULT
     if pt != pt or pt <= 0:
         return PRINT_PT_DEFAULT
-    return round(max(6.0, min(14.0, pt)), 2)
+    return round(max(PRINT_PT_MIN, min(PRINT_PT_MAX, pt)), 2)
+
+
+_WIDE_CHAR_RE = re.compile(
+    "[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff"
+    "\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]"
+)
+_TABLE_RE = re.compile(r"<table>(.*?)</table>", re.S | re.I)
+_TABLE_ROW_RE = re.compile(r"<tr>(.*?)</tr>", re.S | re.I)
+_TABLE_CELL_RE = re.compile(r"<t([hd])([^>]*)>(.*?)</t\1>", re.S | re.I)
+_PAGE_TEXT_PT = 493.2          # A4 去掉左右各 18mm 后的正文宽度
+_TABLE_PAD_EM = 1.2             # 单元格左右各 .6em，合起来按 1.2em 算
+_TABLE_MIN_CHARS = 6.0         # 长列被压缩时至少留下的宽度（约 6 个汉字）
+_TABLE_SLACK_CHARS = 0.5       # 短列多留半个字，抵消取整后差一点点就折行的情况
+
+
+def _cell_units(cell_html: str) -> int:
+    """按半角宽度估算：汉字算 2，西文/数字算 1。"""
+    text = html.unescape(re.sub(r"<[^>]+>", "", cell_html)).strip()
+    return sum(2 if _WIDE_CHAR_RE.match(ch) else 1 for ch in text)
+
+
+def _spread_widths(desired: list[float], capacity: float) -> list[float]:
+    """内容短于「平均份额」的列整块占满（不折行），其余列按需要量瓜分剩下的宽度。"""
+    n = len(desired)
+    if not n:
+        return []
+    fair = capacity / n
+    keep = [i for i in range(n) if desired[i] + _TABLE_SLACK_CHARS <= fair]
+    flex = [i for i in range(n) if i not in keep]
+    widths = [0.0] * n
+    for i in keep:
+        widths[i] = desired[i] + _TABLE_SLACK_CHARS
+    if not flex:
+        total = sum(widths) or 1.0
+        return [w * capacity / total for w in widths]
+    used = sum(widths)
+    remain = max(capacity - used, _TABLE_MIN_CHARS * len(flex))
+    total = sum(desired[i] for i in flex) or 1.0
+    for i in flex:
+        widths[i] = remain * desired[i] / total
+    return widths
+
+
+def _balance_table_columns(fragment: str, pt: float = PRINT_PT_DEFAULT) -> str:
+    """按各列内容量分配宽度：短列整块占满，长列才折行。合并单元格的表不猜，保持原样。"""
+    char_pt = max(clamp_pt(pt) * 0.94, 6.0)
+    pad_pt = _TABLE_PAD_EM * char_pt
+
+    def fix(m):
+        inner = m.group(1)
+        rows = _TABLE_ROW_RE.findall(inner)
+        if not rows:
+            return m.group(0)
+        cells = [_TABLE_CELL_RE.findall(r) for r in rows]
+        if not cells or not cells[0]:
+            return m.group(0)
+        ncol = len(cells[0])
+        if ncol < 2 or any(len(r) != ncol for r in cells):
+            return m.group(0)
+        if any(re.search(r"\b(?:col|row)span\s*=", attrs or "", re.I)
+               for row in cells for _t, attrs, _c in row):
+            return m.group(0)
+        # 每列需要多少个汉字宽；至少留一个字，免得空列把比例算飞
+        desired = [max(max(_cell_units(row[i][2]) for row in cells) / 2.0, 1.0)
+                   for i in range(ncol)]
+        capacity = max(_PAGE_TEXT_PT - ncol * pad_pt, _TABLE_MIN_CHARS * ncol) / char_pt
+        widths = _spread_widths(desired, capacity)
+        total = sum(w * char_pt + pad_pt for w in widths) or 1.0
+        cols = "".join(
+            f'<col style="width:{(w * char_pt + pad_pt) / total * 100:.1f}%">' for w in widths
+        )
+        return f'<table class="autofit"><colgroup>{cols}</colgroup>{inner}</table>'
+
+    return _TABLE_RE.sub(fix, fragment)
+
+
+_CAPTION_RE = re.compile(
+    r"^(?:图|表|插图|Figure|Fig\.?|Table)\s*[0-9０-９一二三四五六七八九十]+"
+    r"(?:\s*[-－.．—]\s*[0-9]+)?(?=\s|$|[:：、.．])",
+    re.I,
+)
+
+
+def _decorate_figures(fragment: str) -> str:
+    """给插图段落和图注打类名。放在服务端做，免得依赖页面脚本的执行时机。"""
+    def add_class(tag: str, cls: str) -> str:
+        if 'class="' in tag:
+            return re.sub(r'class="([^"]*)"', lambda m: f'class="{m.group(1)} {cls}"', tag, count=1)
+        return tag[:-1] + f' class="{cls}">'
+
+    def repl(m):
+        open_tag, inner = m.group(1), m.group(2)
+        text = html.unescape(re.sub(r"<[^>]+>", "", inner)).strip()
+        if not text and len(re.findall(r"<img\b", inner, re.I)) == 1:
+            return add_class(open_tag, "fig") + inner + "</p>"
+        if text and _CAPTION_RE.match(text):
+            return add_class(open_tag, "figcap") + inner + "</p>"
+        return m.group(0)
+
+    return re.sub(r"(<p(?:\s[^>]*)?>)(.*?)</p>", repl, fragment, flags=re.S | re.I)
+
+
+_HEADING_HR_BEFORE = re.compile(r"[ \t\r\n]*<hr\s*/?>[ \t\r\n]*(?=<h[1-6]\b)", re.I)
+_HEADING_HR_AFTER = re.compile(r"(</h[1-6]>)[ \t\r\n]*<hr\s*/?>[ \t\r\n]*", re.I)
+_LEADING_HR = re.compile(r"^\s*<hr\s*/?>\s*", re.I)
+
+
+def _strip_heading_rules(fragment: str) -> str:
+    """去掉紧挨标题的 <hr>。Markdown 里常用 --- 断章，打印出来像凭空多出一条分割线。"""
+    frag = _HEADING_HR_BEFORE.sub("", fragment)
+    frag = _HEADING_HR_AFTER.sub(r"\1", frag)
+    return _LEADING_HR.sub("", frag)
 
 
 def _print_html(path: Path, server: "MDViewServer", pt: float = PRINT_PT_DEFAULT) -> str:
     source = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
     rel = server._relative(path)
-    frag = markdown_to_fragment(source)
+    frag = _strip_heading_rules(_decorate_figures(markdown_to_fragment(source)))
+    frag = _balance_table_columns(frag, pt)
     frag = _relativize(frag, server.root, rel)
     return (
         PRINT_TEMPLATE.replace("__TITLE__", html.escape(path.stem))
         .replace("__FS__", f"{clamp_pt(pt):g}")
+        .replace("__PAPER__", PAPER_RULES.replace("__FSCAP__", f"{caption_pt(pt):g}pt"))
         .replace("__CSS__", BASE_CSS)
         .replace("__HIGHLIGHT__", highlight_block())
         .replace("__MATHJAX__", mathjax_block(svg=True))
@@ -1324,8 +1714,16 @@ def _print_html(path: Path, server: "MDViewServer", pt: float = PRINT_PT_DEFAULT
     )
 
 
-_browser_cache: dict = {}
+def preview_block(frag: str, pt: float = PRINT_PT_DEFAULT) -> str:
+    """编辑器预览块：跟打印页走同一套结构性后处理，插图/图注、表格列宽才对得上。
 
+    引号和中英空隙在 markdown_to_fragment 里已经做过（按块做与按全文做等价，
+    因为配对状态本来就只在块内有效），这里只补依赖标签结构的那些。
+    """
+    return _balance_table_columns(_decorate_figures(frag), pt)
+
+
+_browser_cache: dict = {}
 
 _MAC_APP_BINS = (
     "Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -1499,9 +1897,11 @@ def _print_url(server: "MDViewServer", path: Path, pt: float) -> str:
 
 
 def _footer_template(pt: float) -> str:
+    # 页码跟正文同字号，读起来是一体的（形如 1/10）；
+    # 底部留 0.8em 空白，让页码离纸边远一点、别贴着页脚边缘
     size = f"{clamp_pt(pt):g}"
     return (
-        '<div style="width:100%;margin:0;padding:0;text-align:center;'
+        '<div style="width:100%;margin:0;padding:0 0 0.8em 0;text-align:center;'
         "font-family:'Times New Roman',Times,serif;font-size:" + size + 'pt;color:#000">'
         '<span class="pageNumber"></span>/<span class="totalPages"></span></div>'
     )
@@ -1539,8 +1939,10 @@ def _read_debug_port(userdata: Path, proc, deadline: float) -> int:
     raise RuntimeError("等待浏览器的远程调试端口超时")
 
 
-def _open_cdp_target(port: int, url: str) -> str:
-    api = f"http://127.0.0.1:{port}/json/new?{urllib.parse.quote(url, safe='')}"
+def _open_cdp_target(port: int) -> str:
+    # 不带 URL 建目标：有些 Chrome 版本的 /json/new 会忽略 URL 参数，只留个 about:blank，
+    # 打印出来就是一张只有页码的白纸。导航统一交给 Page.navigate。
+    api = f"http://127.0.0.1:{port}/json/new"
     last = None
     for method in ("PUT", "GET"):
         try:
@@ -1549,7 +1951,7 @@ def _open_cdp_target(port: int, url: str) -> str:
                 return json.loads(resp.read())["webSocketDebuggerUrl"]
         except Exception as exc:
             last = exc
-    raise RuntimeError("无法在浏览器里打开打印页: " + repr(last))
+    raise RuntimeError("无法在浏览器里开新标签页: " + repr(last))
 
 
 def _kill_browser(proc) -> None:
@@ -1586,11 +1988,21 @@ def _cdp_pdf(browser: str, url: str, pt: float, note) -> bytes:
              "--user-data-dir=" + str(userdata), "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port = _read_debug_port(userdata, proc, start + CDP_LAUNCH_TIMEOUT)
-        ws = _WS(_open_cdp_target(port, url))
+        ws = _WS(_open_cdp_target(port))
         ws.call("Page.enable")
         ws.call("Runtime.enable")
-        note(25, "渲染公式…")
         deadline = start + CDP_LAUNCH_TIMEOUT + CDP_READY_TIMEOUT
+        ws.call("Page.navigate", {"url": url})
+        while True:
+            if time.monotonic() > deadline:
+                raise RuntimeError("等待打印页打开超时")
+            href = ws.call("Runtime.evaluate",
+                           {"expression": "location.href", "returnByValue": True}
+                           ).get("result", {}).get("value") or ""
+            if "/print" in href:
+                break
+            time.sleep(0.2)
+        note(25, "渲染公式…")
         while True:
             if time.monotonic() > deadline:
                 raise RuntimeError("等待页面排版完成超时")
@@ -1699,6 +2111,10 @@ class _QuietHTTPServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+_CLIENT_TTL = 120.0   # 活页面租约。后台标签页的定时器会被浏览器压到分钟级，别设太短
+_LEAVE_GRACE = 6.0    # 页面卸载后留给「后退 / 前进」回来的窗口，比心跳间隔(3s)长得多
+
+
 class MDViewServer:
 
     def __init__(self, root: str | Path):
@@ -1713,6 +2129,66 @@ class MDViewServer:
         self._save_lock = threading.Lock()
         self._eol: dict[str, str] = {}
         self._ime = None
+        self._clients: dict[str, float] = {}
+        self._client_lock = threading.Lock()
+        self._shutdown_at: float | None = None
+
+    def new_client(self) -> str:
+        """为一篇正在打开的文档发一个页面身份，并且立刻登记成「活页面」。
+
+        文档一加载就登记，而不是等页面里的 JS 心跳：浏览器后退/前进重新取页面时
+        也能一次就续上，中间没有任何「谁都还没说话」的空窗。
+        """
+        cid = secrets.token_urlsafe(9)
+        now = time.time()
+        with self._client_lock:
+            self._clients[cid] = now
+            self._expire_clients(now)
+            self._shutdown_at = None
+            self.stop_requested = False
+        return cid
+
+    def client_alive(self, cid: str = "") -> None:
+        """页面发来任何请求（心跳、打开文档、保存…）都算「服务还得活着」。
+
+        同一个服务会同时承载多篇文档：点开文档里的本地链接，是**同一个标签页换一篇
+        文档**，旧页面卸载时发出的 /bye 绝不能直接关掉服务 —— 否则浏览器一后退，
+        服务已经躺平，就成了「服务中断」。所以这里让任何新请求撤销待定的关闭。
+        """
+        now = time.time()
+        with self._client_lock:
+            if cid:
+                self._clients[cid] = now
+            self._shutdown_at = None
+            self.stop_requested = False
+
+    def client_gone(self, cid: str = "") -> None:
+        """页面卸载：注销这一页；确认一个活页面都不剩，才安排关闭。"""
+        now = time.time()
+        with self._client_lock:
+            if cid:
+                self._clients.pop(cid, None)
+            self._expire_clients(now)
+            if self._clients:
+                return
+            self._shutdown_at = now + _LEAVE_GRACE
+            self.stop_requested = True
+
+    def _expire_clients(self, now: float) -> None:
+        for key in [k for k, t in self._clients.items() if now - t > _CLIENT_TTL]:
+            self._clients.pop(key, None)
+
+    def should_stop(self, idle: float = 3600.0) -> bool:
+        """关不关服务，看「还有没有活页面」，而不是看某一页说了什么。"""
+        now = time.time()
+        with self._client_lock:
+            self._expire_clients(now)
+            if self._clients:
+                return False
+            deadline = self._shutdown_at
+        if deadline is not None:
+            return now >= deadline
+        return now - self.last_activity > idle
 
     def export_job(self, job: str) -> dict | None:
         with self._export_lock:
@@ -1846,6 +2322,7 @@ class MDViewServer:
             def do_GET(self) -> None:
                 parsed = urllib.parse.urlparse(self.path)
                 q = urllib.parse.parse_qs(parsed.query)
+                server.client_alive((q.get("c") or [""])[0])
                 try:
                     if parsed.path == "/ping":
                         server._note()
@@ -1898,8 +2375,9 @@ class MDViewServer:
 
             def do_POST(self) -> None:
                 parsed = urllib.parse.urlparse(self.path)
+                q = urllib.parse.parse_qs(parsed.query)
                 if parsed.path == "/bye":
-                    server.stop_requested = True
+                    server.client_gone((q.get("c") or [""])[0])
                     self.send_response(HTTPStatus.NO_CONTENT)
                     self.end_headers()
                     return
@@ -1910,10 +2388,12 @@ class MDViewServer:
                     self.send_error(HTTPStatus.BAD_REQUEST)
                     return
                 server._note()
+                server.client_alive(str(payload.get("c") or ""))
                 try:
                     if parsed.path == "/render":
                         text = str(payload.get("text") or "").lstrip("\ufeff")
                         rel = str(payload.get("path") or "")
+                        pt = clamp_pt(payload.get("fs"))
                         pairs = render_blocks_with_lines(text, server.root, rel)
                         have = payload.get("have")
                         if isinstance(have, list):
@@ -1927,10 +2407,12 @@ class MDViewServer:
                                 if left.get(k, 0) > 0:
                                     left[k] -= 1
                                 else:
-                                    blocks[k] = '<div class="blk" data-k="%s">%s</div>' % (k, h)
+                                    blocks[k] = '<div class="blk" data-k="%s">%s</div>' % (
+                                        k, preview_block(h, pt))
                             self._json({"keys": keys, "lines": lines, "blocks": blocks})
                         else:
-                            self._json({"html": "\n".join(h for _, h, _l in pairs)})
+                            self._json({"html": "\n".join(
+                                preview_block(h, pt) for _k, h, _l in pairs)})
                         return
                     if parsed.path == "/save":
                         token = str(payload.get("token") or "")
@@ -1939,11 +2421,13 @@ class MDViewServer:
                             return
                         p = server._resolve(str(payload.get("path") or ""))
                         server.save_document(p, str(payload.get("text") or ""))
+                        cid = str(payload.get("c") or "")
                         if payload.get("bye"):
-                            server.stop_requested = True
+                            server.client_gone(cid)
                             self.send_response(HTTPStatus.NO_CONTENT)
                             self.end_headers()
                             return
+                        server.client_alive(cid)
                         self._json({"ok": True})
                         return
                     if parsed.path == "/export":
@@ -1989,16 +2473,25 @@ class MDViewServer:
                 source = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
                 rel = server._relative(path)
                 title = html.escape(path.name)
+                cid = server.new_client()
                 if is_edit:
                     server.remember_eol(rel, path.read_bytes())
                     server.ensure_ime_guard()
                     body = (
                         EDITOR_TEMPLATE.replace("__TITLE__", title)
                         .replace("__CSS__", BASE_CSS)
+                        .replace("__PAPER_CSS__", preview_css())
                         .replace("__HIGHLIGHT__", highlight_block())
                         .replace("__MATHJAX__", mathjax_block(typeset=False))
                         .replace("__REL__", json.dumps(rel))
                         .replace("__TOK__", json.dumps(server.token))
+                        .replace("__CID__", json.dumps(cid))
+                        .replace("__FSOPTS__", print_pt_options())
+                        .replace("__FSLABEL__", json.dumps(print_pt_labels(), ensure_ascii=False))
+                        .replace("__FSDEF__", f"{PRINT_PT_DEFAULT:g}")
+                        .replace("__FSMIN__", f"{PRINT_PT_MIN:g}")
+                        .replace("__FSMAX__", f"{PRINT_PT_MAX:g}")
+                        .replace("__FSLADDER__", json.dumps([pt for pt, _n in _PRINT_PT_LADDER]))
                         .replace("__SRC__", json.dumps(source)).replace("__ABS_TEXT__", html.escape(str(path)))
                         .replace("__ABS_JS__", json.dumps(str(path)))
                         .replace("__EXTRA__", EXTRA_JS)
@@ -2010,6 +2503,7 @@ class MDViewServer:
                         .replace("__HIGHLIGHT__", highlight_block())
                         .replace("__MATHJAX__", mathjax_block())
                         .replace("__REL__", json.dumps(rel))
+                        .replace("__CID__", json.dumps(cid))
                         .replace("__SRC__", json.dumps(source))
                     )
                 self._html(body)
@@ -2079,10 +2573,10 @@ class MDViewServer:
 def _idle_watchdog(server: MDViewServer, idle: float) -> None:
     while True:
         time.sleep(1)
-        if server.stop_requested:
-            if time.time() - server.last_activity > 1.5:
+        try:
+            if server.should_stop(idle):
                 return
-        elif time.time() - server.last_activity > idle:
+        except Exception:
             return
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -73,6 +74,74 @@ def test_save_with_bye_writes_then_requests_shutdown(root, server):
     assert status == 204
     assert p.read_text(encoding="utf-8") == "最后的改动\n"
     assert server.stop_requested is True
+
+
+def _view(server, name):
+    url = f"{server.base_url}/view?path={urllib.parse.quote(name)}"
+    with urllib.request.urlopen(url, timeout=20) as r:
+        return r.read().decode("utf-8")
+
+
+def _ping(server, cid):
+    with urllib.request.urlopen(f"{server.base_url}/ping?c={cid}", timeout=20) as r:
+        return r.status
+
+
+def _bye(server, cid=""):
+    url = f"{server.base_url}/bye" + (f"?c={cid}" if cid else "")
+    req = urllib.request.Request(url, data=b"", method="POST")
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return r.status
+
+
+def test_link_navigation_keeps_server_alive(root, server):
+    """点开文档里的本地链接后，旧页面卸载不能把服务带走，否则后退就是「服务中断」。"""
+    (root / "a.md").write_text("# a\n", encoding="utf-8")
+    (root / "b.md").write_text("# b\n", encoding="utf-8")
+    _ping(server, "page-a")
+    _view(server, "b.md")      # 新文档开始加载
+    _bye(server, "page-a")     # 旧页面 pagehide 发的 /bye
+    assert server.stop_requested is False
+    assert server.should_stop(3600) is False
+
+
+def test_back_navigation_revives_server(root, server, monkeypatch):
+    """两种触发顺序都要能活：先 bye 后取页面（后退时浏览器重新请求上一篇）。"""
+    monkeypatch.setattr(mdview, "_LEAVE_GRACE", 0.05)
+    (root / "a.md").write_text("# a\n", encoding="utf-8")
+    _ping(server, "page-b")
+    _bye(server, "page-b")
+    time.sleep(0.12)
+    _view(server, "a.md")      # 后退命中服务
+    assert server.stop_requested is False
+    assert server.should_stop(3600) is False
+
+
+def test_other_tab_keeps_server_alive(root, server, monkeypatch):
+    monkeypatch.setattr(mdview, "_LEAVE_GRACE", 0.05)
+    _ping(server, "tab-1")
+    _ping(server, "tab-2")
+    _bye(server, "tab-1")
+    time.sleep(0.12)
+    assert server.should_stop(3600) is False, "还有别的页面在看，不能关"
+
+
+def test_last_page_leaving_stops_server(root, server, monkeypatch):
+    monkeypatch.setattr(mdview, "_LEAVE_GRACE", 0.05)
+    _ping(server, "only")
+    _bye(server, "only")
+    time.sleep(0.12)
+    assert server.should_stop(3600) is True, "页面都走了，宽限期过后该退出"
+
+
+def test_pages_carry_client_id(root, server):
+    body = _editor_body(root, server)
+    assert "const CID" in body
+    assert "/ping?c=" in body
+    assert "/bye?c=" in body
+    assert "pageshow" in body
+    view = _view(server, "note.md")
+    assert "/ping?c=" in view and "/bye?c=" in view and "pageshow" in view
 
 
 def test_idle_default_is_long_enough():
