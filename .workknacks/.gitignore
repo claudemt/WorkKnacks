@@ -1,0 +1,7 @@
+history/
+backups/
+cache/
+sessions/
+state/
+tmp/
+/*.txt

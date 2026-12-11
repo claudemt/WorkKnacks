@@ -1,0 +1,90 @@
+% WorkKnacks shared preamble (XeLaTeX). Do not edit; provisioned from the app.
+% Unified style for parsed reconstructions and read/ reports: Latin Modern
+% Western text and math, Chinese ctex fonts, captions, physics macros and
+% reader figure commands.
+\usepackage[UTF8,fontset=windows,scheme=plain]{ctex}
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage{indentfirst}
+\usepackage{amsmath,amssymb,graphicx,mathtools}
+\usepackage{booktabs,longtable,array,tabularx,tabularray}
+\usepackage{multirow,adjustbox,enumitem,float,etoolbox}
+\usepackage[version=4]{mhchem}
+\usepackage{microtype,caption}
+\usepackage{titlesec,tocloft}
+\usepackage[hidelinks,unicode]{hyperref}
+\usepackage{fontspec}
+\usepackage{unicode-math}
+
+% --- Latin Modern Western face -------------------------------------------
+\setmainfont{lmroman10-regular.otf}[
+  BoldFont       = lmroman10-bold.otf,
+  ItalicFont     = lmroman10-italic.otf,
+  BoldItalicFont = lmroman10-bolditalic.otf,
+]
+\setmathfont{latinmodern-math.otf}
+\AtBeginDocument{%
+  \providecommand{\bm}[1]{\symbf{#1}}%
+  \renewcommand{\boldsymbol}[1]{\symbf{#1}}%
+  \def\refname{参考文献}%
+  \def\bibname{参考文献}%
+}
+
+% --- Captions and layout --------------------------------------------------
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\setlength{\cftbeforesecskip}{2.5pt}
+\setlength{\cftbeforesubsecskip}{0pt}
+\makeatletter
+\apptocmd{\@floatboxreset}{\centering}{}{}
+\makeatother
+\newcommand{\reporttitle}[2]{%
+  \begin{center}%
+    {\LARGE\bfseries #1\par}%
+    \vspace{0.45em}%
+    {\large\rmfamily\itshape #2\par}%
+  \end{center}%
+  \vspace{0.8em}%
+}
+\setlength{\parindent}{2em}
+\setlength{\parskip}{0.35em}
+\linespread{1.15}
+\pagestyle{empty}
+\setlength{\emergencystretch}{2em}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\intextsep}{7pt plus 2pt minus 2pt}
+\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+\renewcommand{\topfraction}{.91}
+\renewcommand{\bottomfraction}{.85}
+\renewcommand{\textfraction}{.08}
+\renewcommand{\floatpagefraction}{.77}
+\setcounter{topnumber}{4}
+\setcounter{bottomnumber}{3}
+\setcounter{totalnumber}{5}
+\clubpenalty=10000
+\widowpenalty=10000
+\displaywidowpenalty=10000
+\setcounter{tocdepth}{2}
+
+% --- Physics macros -------------------------------------------------------
+\newcommand{\ii}{\mathrm{i}}
+\newcommand{\ee}{\mathrm{e}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\ket}[1]{\lvert#1\rangle}
+\newcommand{\bra}[1]{\langle#1\rvert}
+\newcommand{\abs}[1]{\lvert#1\rvert}
+\newcommand{\avg}[1]{\langle#1\rangle}
+
+% --- Reader figure commands ----------------------------------------------
+\newcommand{\readerplot}[1]{%
+  \includegraphics[width=.94\linewidth,height=.63\textheight,keepaspectratio]{figures/#1}}
+\newcommand{\readerpanel}[3][.36\textheight]{%
+  \begin{minipage}[t]{.48\linewidth}%
+    \centering\vspace{0pt}%
+    {\small #2\par}\vspace{2mm}%
+    \includegraphics[width=\linewidth,height=#1,keepaspectratio]{figures/#3}%
+  \end{minipage}}
+\newcommand{\readerpair}[3][.36\textheight]{%
+  \noindent\readerpanel[#1]{原图}{#2_source.pdf}\hfill\readerpanel[#1]{重算图}{#3}\par}
+
+% --- Reconstruction / MinerU compatibility --------------------------------
+\newcommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\newcommand{\pandocbounded}[1]{\adjustbox{max width=\linewidth,max height=.53\textheight}{#1}}
